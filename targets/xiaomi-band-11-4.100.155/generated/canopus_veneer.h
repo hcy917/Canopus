@@ -4,7 +4,7 @@
  * firmware : 4.100.155 (user-4.100.155-cn-202609041500)
  * sha256   : ea0bdf1920cb30223d616432af00565ca67622e6468328f5eab155f8cdc2fb9f
  * revision : 1
- * input_digest: 9082c111afa74763
+ * input_digest: 519645963ca0b2fb
  */
 #ifndef CANOPUS_VENEER_XIAOMI_BAND_11_4_100_155_H
 #define CANOPUS_VENEER_XIAOMI_BAND_11_4_100_155_H
@@ -14,20 +14,45 @@
 /* ---- recovered type layouts ---- */
 /* Explicit padding reproduces the exact recovered byte layout
  * even when fields are sparse (e.g. launcher_order_record). */
-typedef struct file_operations file_operations;
-typedef struct launcher_order_record launcher_order_record;
-typedef struct stock_timespec_t stock_timespec_t;
-typedef struct canopus_thirdparty_message_content canopus_thirdparty_message_content;
-typedef struct firmware_page_descriptor firmware_page_descriptor;
 typedef struct canopus_interconnect_app_info canopus_interconnect_app_info;
-typedef struct firmware_notification_message firmware_notification_message;
-typedef struct service_object service_object;
 typedef struct canopus_interconnect_message canopus_interconnect_message;
-typedef struct ordered_app_entry ordered_app_entry;
-typedef struct launcher_app_struct launcher_app_struct;
-typedef struct launcher_app_record launcher_app_record;
+typedef struct canopus_thirdparty_message_content canopus_thirdparty_message_content;
+typedef struct file_operations file_operations;
+typedef struct firmware_notification_message firmware_notification_message;
+typedef struct firmware_page_descriptor firmware_page_descriptor;
 typedef struct launcher_app_descriptor launcher_app_descriptor;
+typedef struct launcher_app_record launcher_app_record;
+typedef struct launcher_app_struct launcher_app_struct;
+typedef struct launcher_order_record launcher_order_record;
+typedef struct ordered_app_entry ordered_app_entry;
+typedef struct service_object service_object;
+typedef struct stock_timespec_t stock_timespec_t;
+struct canopus_interconnect_app_info {
+    void * package_name; /* +0x0 */
+    void * display_name; /* +0x4 */
+    void * icon_file; /* +0x8 */
+    void * extra; /* +0xc */
+    uint8_t fingerprint[20]; /* +0x10 */
+};
+struct canopus_interconnect_message {
+    uint8_t type; /* +0x0 */
+    uint8_t _pad_1[3];
+    uint32_t length; /* +0x4 */
+    uint8_t _pad_8[8];
+    void * value; /* +0x10 */
+};
 typedef void (*canopus_interconnect_recv_cb)(void *, int32_t, const canopus_interconnect_message *, const char *);
+typedef void (*canopus_interconnect_send_done)(void *, int32_t, const canopus_interconnect_message *, void *);
+typedef void (*canopus_lvx_event_cb)(void *);
+struct canopus_thirdparty_message_content {
+    uint32_t message_id; /* +0x0 */
+    uint16_t message_kind; /* +0x4 */
+    uint8_t _pad_6[10];
+    void * package_name; /* +0x10 */
+    void * fingerprint_blob; /* +0x14 */
+    void * payload_blob; /* +0x18 */
+    uint8_t _tail[308];
+};
 struct file_operations {
     void * open; /* +0x0 */
     void * close; /* +0x4 */
@@ -37,25 +62,33 @@ struct file_operations {
     void * ioctl; /* +0x14 */
     uint8_t _tail[24];
 };
-struct launcher_order_record {
-    uint8_t app_name[128]; /* +0x0 */
-    uint8_t _pad_80[4];
-    uint32_t flags; /* +0x84 */
-    uint8_t _tail[4];
-};
-typedef void (*canopus_lvx_event_cb)(void *);
-struct stock_timespec_t {
-    int64_t tv_sec; /* +0x0 */
-    int32_t tv_nsec; /* +0x8 */
-};
-struct canopus_thirdparty_message_content {
-    uint32_t message_id; /* +0x0 */
-    uint16_t message_kind; /* +0x4 */
-    uint8_t _pad_6[10];
-    void * package_name; /* +0x10 */
-    void * fingerprint_blob; /* +0x14 */
-    void * payload_blob; /* +0x18 */
-    uint8_t _tail[308];
+struct firmware_notification_message {
+    uint64_t message_id; /* +0x0 */
+    uint32_t repeat_count; /* +0x8 */
+    void * title; /* +0xc */
+    void * source; /* +0x10 */
+    void * body; /* +0x14 */
+    void * auxiliary_text; /* +0x18 */
+    void * small_icon_path; /* +0x1c */
+    void * large_icon_path; /* +0x20 */
+    void * extension_text_36; /* +0x24 */
+    void * extension_text_40; /* +0x28 */
+    uint8_t _pad_2c[4];
+    uint64_t timestamp; /* +0x30 */
+    uint8_t _pad_38[4];
+    uint8_t flags_60[3]; /* +0x3c */
+    uint8_t _pad_3f[1];
+    void * action_callback; /* +0x40 */
+    uint32_t action_context; /* +0x44 */
+    uint32_t extension_72; /* +0x48 */
+    uint32_t extension_76; /* +0x4c */
+    void * open_callback; /* +0x50 */
+    void * destroy_callback; /* +0x54 */
+    uint8_t start_reminder; /* +0x58 */
+    uint8_t flags_89; /* +0x59 */
+    uint8_t flags_90; /* +0x5a */
+    uint8_t _pad_5b[1];
+    void * callback_data; /* +0x5c */
 };
 struct firmware_page_descriptor {
     void * parent_descriptor; /* +0x0 */
@@ -91,85 +124,6 @@ struct firmware_page_descriptor {
     void * extension_callback_108; /* +0x6c */
     uint8_t _tail[8];
 };
-struct canopus_interconnect_app_info {
-    void * package_name; /* +0x0 */
-    void * display_name; /* +0x4 */
-    void * icon_file; /* +0x8 */
-    void * extra; /* +0xc */
-    uint8_t fingerprint[20]; /* +0x10 */
-};
-struct firmware_notification_message {
-    uint64_t message_id; /* +0x0 */
-    uint32_t repeat_count; /* +0x8 */
-    void * title; /* +0xc */
-    void * source; /* +0x10 */
-    void * body; /* +0x14 */
-    void * auxiliary_text; /* +0x18 */
-    void * small_icon_path; /* +0x1c */
-    void * large_icon_path; /* +0x20 */
-    void * extension_text_36; /* +0x24 */
-    void * extension_text_40; /* +0x28 */
-    uint8_t _pad_2c[4];
-    uint64_t timestamp; /* +0x30 */
-    uint8_t _pad_38[4];
-    uint8_t flags_60[3]; /* +0x3c */
-    uint8_t _pad_3f[1];
-    void * action_callback; /* +0x40 */
-    uint32_t action_context; /* +0x44 */
-    uint32_t extension_72; /* +0x48 */
-    uint32_t extension_76; /* +0x4c */
-    void * open_callback; /* +0x50 */
-    void * destroy_callback; /* +0x54 */
-    uint8_t start_reminder; /* +0x58 */
-    uint8_t flags_89; /* +0x59 */
-    uint8_t flags_90; /* +0x5a */
-    uint8_t _pad_5b[1];
-    void * callback_data; /* +0x5c */
-};
-struct service_object {
-    uint8_t enabled_state; /* +0x0 */
-    uint8_t _pad_1[3];
-    void * name; /* +0x4 */
-    uint8_t service_id; /* +0x8 */
-    uint8_t profile_group; /* +0x9 */
-    uint8_t _pad_a[26];
-    void * startup_cb; /* +0x24 */
-    uint8_t _pad_28[8];
-    void * startup_eligibility_cb; /* +0x30 */
-    void * get_profile_cb; /* +0x34 */
-    void * cleanup_cb; /* +0x38 */
-    uint8_t _tail[4];
-};
-typedef void (*canopus_interconnect_send_done)(void *, int32_t, const canopus_interconnect_message *, void *);
-struct canopus_interconnect_message {
-    uint8_t type; /* +0x0 */
-    uint8_t _pad_1[3];
-    uint32_t length; /* +0x4 */
-    uint8_t _pad_8[8];
-    void * value; /* +0x10 */
-};
-struct ordered_app_entry {
-    void * app_name; /* +0x0 */
-    uint8_t _pad_4[4];
-    uint8_t enabled; /* +0x8 */
-    uint8_t hidden; /* +0x9 */
-    uint8_t _tail[6];
-};
-struct launcher_app_struct {
-    uint8_t name[128]; /* +0x0 */
-    uint8_t flags; /* +0x80 */
-    uint8_t _tail[3];
-};
-struct launcher_app_record {
-    uint16_t app_id; /* +0x0 */
-    uint8_t _pad_2[2];
-    void * display_name; /* +0x4 */
-    void * package_name; /* +0x8 */
-    void * icon_name; /* +0xc */
-    uint8_t _pad_10[8];
-    uint8_t flags; /* +0x18 */
-    uint8_t _tail[3];
-};
 struct launcher_app_descriptor {
     uint64_t registry_links; /* +0x0 */
     void * vtable; /* +0x8 */
@@ -186,6 +140,52 @@ struct launcher_app_descriptor {
     uint8_t _pad_3c[12];
     uint8_t hidden_flags; /* +0x48 */
     uint8_t _tail[7];
+};
+struct launcher_app_record {
+    uint16_t app_id; /* +0x0 */
+    uint8_t _pad_2[2];
+    void * display_name; /* +0x4 */
+    void * package_name; /* +0x8 */
+    void * icon_name; /* +0xc */
+    uint8_t _pad_10[8];
+    uint8_t flags; /* +0x18 */
+    uint8_t _tail[3];
+};
+struct launcher_app_struct {
+    uint8_t name[128]; /* +0x0 */
+    uint8_t flags; /* +0x80 */
+    uint8_t _tail[3];
+};
+struct launcher_order_record {
+    uint8_t app_name[128]; /* +0x0 */
+    uint8_t _pad_80[4];
+    uint32_t flags; /* +0x84 */
+    uint8_t _tail[4];
+};
+struct ordered_app_entry {
+    void * app_name; /* +0x0 */
+    uint8_t _pad_4[4];
+    uint8_t enabled; /* +0x8 */
+    uint8_t hidden; /* +0x9 */
+    uint8_t _tail[6];
+};
+struct service_object {
+    uint8_t enabled_state; /* +0x0 */
+    uint8_t _pad_1[3];
+    void * name; /* +0x4 */
+    uint8_t service_id; /* +0x8 */
+    uint8_t profile_group; /* +0x9 */
+    uint8_t _pad_a[26];
+    void * startup_cb; /* +0x24 */
+    uint8_t _pad_28[8];
+    void * startup_eligibility_cb; /* +0x30 */
+    void * get_profile_cb; /* +0x34 */
+    void * cleanup_cb; /* +0x38 */
+    uint8_t _tail[4];
+};
+struct stock_timespec_t {
+    int64_t tv_sec; /* +0x0 */
+    int32_t tv_nsec; /* +0x8 */
 };
 
 /* ---- runtime identity guard ---- */
@@ -214,6 +214,9 @@ static inline int * canopus_fw_errno_location(void) {
 
 /* ---- excluded symbols ----
  * _lv_inv_area: restricted - not exported until context/ownership approved
+ * app_flash_erase: restricted - not exported until context/ownership approved
+ * app_flash_flush: restricted - not exported until context/ownership approved
+ * app_flash_program: restricted - not exported until context/ownership approved
  * app_install: restricted - not exported until context/ownership approved
  * app_launcher_add: restricted - not exported until context/ownership approved
  * app_launcher_data_init: restricted - not exported until context/ownership approved
@@ -222,6 +225,14 @@ static inline int * canopus_fw_errno_location(void) {
  * app_lookup_package: restricted - not exported until context/ownership approved
  * app_watchface_take_snapshot: restricted - not exported until context/ownership approved
  * background_object_event_add: restricted - not exported until context/ownership approved
+ * ble_advertising_start: restricted - not exported until context/ownership approved
+ * ble_advertising_stop: restricted - not exported until context/ownership approved
+ * ble_scan_start: restricted - not exported until context/ownership approved
+ * ble_scan_stop: restricted - not exported until context/ownership approved
+ * bt_adapter_create_instance: restricted - not exported until context/ownership approved
+ * bt_adapter_destroy_instance: restricted - not exported until context/ownership approved
+ * bt_adapter_destroy_internal: restricted - not exported until context/ownership approved
+ * bt_adapter_enable: restricted - not exported until context/ownership approved
  * bt_adapter_get_instance: restricted - not exported until context/ownership approved
  * bt_adapter_get_scan_mode: restricted - not exported until context/ownership approved
  * bt_adapter_get_state: restricted - not exported until context/ownership approved
@@ -248,6 +259,7 @@ static inline int * canopus_fw_errno_location(void) {
  * bt_remove_bond_private: restricted - not exported until context/ownership approved
  * bt_socket_client_sendrecv: restricted - not exported until context/ownership approved
  * bt_socket_server_receive: restricted - not exported until context/ownership approved
+ * bt_socket_set_option: restricted - not exported until context/ownership approved
  * bt_timer_add: restricted - not exported until context/ownership approved
  * bt_timer_cancel: restricted - not exported until context/ownership approved
  * bt_timer_cancel_owned: restricted - not exported until context/ownership approved
@@ -274,10 +286,17 @@ static inline int * canopus_fw_errno_location(void) {
  * clock_gettime: restricted - not exported until context/ownership approved
  * close: restricted - not exported until context/ownership approved
  * closedir: restricted - not exported until context/ownership approved
+ * connect: restricted - not exported until context/ownership approved
  * controller_crash_dump: restricted - not exported until context/ownership approved
  * core_bt_pair_request_callback: restricted - not exported until context/ownership approved
  * driver_close_dispatch: restricted - not exported until context/ownership approved
  * driver_ioctl_dispatch: restricted - not exported until context/ownership approved
+ * feature_manager_post_task: restricted - not exported until context/ownership approved
+ * feature_register_feature: restricted - not exported until context/ownership approved
+ * file_close: restricted - not exported until context/ownership approved
+ * file_dup3: restricted - not exported until context/ownership approved
+ * file_write: restricted - not exported until context/ownership approved
+ * files_getfilep: restricted - not exported until context/ownership approved
  * firmware_log: restricted - not exported until context/ownership approved
  * font_manager_add_path: restricted - not exported until context/ownership approved
  * font_manager_generate_def_path: restricted - not exported until context/ownership approved
@@ -313,10 +332,14 @@ static inline int * canopus_fw_errno_location(void) {
  * font_reload_vector_destroy: restricted - not exported until context/ownership approved
  * font_reload_vector_drop: restricted - not exported until context/ownership approved
  * font_reload_vg_dispatch: restricted - not exported until context/ownership approved
+ * fs_getfilep: restricted - not exported until context/ownership approved
+ * fs_putfilep: restricted - not exported until context/ownership approved
  * fsync: restricted - not exported until context/ownership approved
  * gap_host_stock_receive: restricted - not exported until context/ownership approved
+ * getpid: restricted - not exported until context/ownership approved
  * hal_cache_invalidate_rom_thunk: restricted - not exported until context/ownership approved
  * hal_cache_sync: restricted - not exported until context/ownership approved
+ * heap_calloc: restricted - not exported until context/ownership approved
  * heap_free: restricted - not exported until context/ownership approved
  * heap_mallinfo: restricted - not exported until context/ownership approved
  * heap_malloc: restricted - not exported until context/ownership approved
@@ -333,6 +356,17 @@ static inline int * canopus_fw_errno_location(void) {
  * kmem_free: restricted - not exported until context/ownership approved
  * l2_owner_timer_init: restricted - not exported until context/ownership approved
  * l2_owner_timer_start: restricted - not exported until context/ownership approved
+ * l2cap_accept_handler: restricted - not exported until context/ownership approved
+ * l2cap_connect_handler: restricted - not exported until context/ownership approved
+ * l2cap_credit_queue_flush: restricted - not exported until context/ownership approved
+ * l2cap_disconnect_channel: restricted - not exported until context/ownership approved
+ * l2cap_disconnect_handler: restricted - not exported until context/ownership approved
+ * l2cap_find_channel: restricted - not exported until context/ownership approved
+ * l2cap_find_le_psm: restricted - not exported until context/ownership approved
+ * l2cap_queue_push: restricted - not exported until context/ownership approved
+ * l2cap_register_psm_handler: restricted - not exported until context/ownership approved
+ * l2cap_send_handler: restricted - not exported until context/ownership approved
+ * l2cap_unregister_psm_handler: restricted - not exported until context/ownership approved
  * lseek: restricted - not exported until context/ownership approved
  * lv_bar_create: restricted - not exported until context/ownership approved
  * lv_bar_set_range: restricted - not exported until context/ownership approved
@@ -412,6 +446,7 @@ static inline int * canopus_fw_errno_location(void) {
  * native_font_create: restricted - not exported until context/ownership approved
  * native_font_release: restricted - not exported until context/ownership approved
  * native_font_wait: restricted - not exported until context/ownership approved
+ * nxsched_foreach: restricted - not exported until context/ownership approved
  * offload_property_apply: restricted - not exported until context/ownership approved
  * on_resume_wrapped: restricted - not exported until context/ownership approved
  * open: restricted - not exported until context/ownership approved
@@ -426,6 +461,19 @@ static inline int * canopus_fw_errno_location(void) {
  * property_get_int32: restricted - not exported until context/ownership approved
  * protobuf_set_ordered_app_list: restricted - not exported until context/ownership approved
  * pthread_create_internal: restricted - not exported until context/ownership approved
+ * qjs_call: restricted - not exported until context/ownership approved
+ * qjs_define_property_value_str: restricted - not exported until context/ownership approved
+ * qjs_free_cstring: restricted - not exported until context/ownership approved
+ * qjs_free_value: restricted - not exported until context/ownership approved
+ * qjs_get_array_buffer: restricted - not exported until context/ownership approved
+ * qjs_get_exception: restricted - not exported until context/ownership approved
+ * qjs_get_typed_array_buffer: restricted - not exported until context/ownership approved
+ * qjs_is_function: restricted - not exported until context/ownership approved
+ * qjs_new_array_buffer_copy: restricted - not exported until context/ownership approved
+ * qjs_new_c_function2: restricted - not exported until context/ownership approved
+ * qjs_new_object: restricted - not exported until context/ownership approved
+ * qjs_new_string_len: restricted - not exported until context/ownership approved
+ * qjs_to_cstring_len2: restricted - not exported until context/ownership approved
  * quickapp_register_app: restricted - not exported until context/ownership approved
  * read: restricted - not exported until context/ownership approved
  * readdir: restricted - not exported until context/ownership approved
@@ -453,15 +501,27 @@ static inline int * canopus_fw_errno_location(void) {
  * service_manager_register: restricted - not exported until context/ownership approved
  * service_manager_shutdown: restricted - not exported until context/ownership approved
  * service_manager_startup: restricted - not exported until context/ownership approved
+ * socket: restricted - not exported until context/ownership approved
  * sport_titlebar_dispatch: restricted - not exported until context/ownership approved
  * stat: restricted - not exported until context/ownership approved
  * system_get_state: restricted - not exported until context/ownership approved
  * system_router_app_wrapper: restricted - not exported until context/ownership approved
  * system_router_get_pages_wrapper: restricted - not exported until context/ownership approved
  * thirdparty_submit_message_content: restricted - not exported until context/ownership approved
+ * thread_loop_init: restricted - not exported until context/ownership approved
+ * thread_loop_run: restricted - not exported until context/ownership approved
  * unlink: restricted - not exported until context/ownership approved
  * unregister_blockdriver: restricted - not exported until context/ownership approved
  * unregister_driver: restricted - not exported until context/ownership approved
+ * uv_async_init: restricted - not exported until context/ownership approved
+ * uv_close: restricted - not exported until context/ownership approved
+ * uv_mutex_init: restricted - not exported until context/ownership approved
+ * uv_mutex_lock: restricted - not exported until context/ownership approved
+ * uv_mutex_unlock: restricted - not exported until context/ownership approved
+ * uv_poll_init_socket: restricted - not exported until context/ownership approved
+ * uv_poll_start: restricted - not exported until context/ownership approved
+ * uv_thread_create_ex: restricted - not exported until context/ownership approved
+ * uv_work_submit: restricted - not exported until context/ownership approved
  * vendor_hci_transport_register: restricted - not exported until context/ownership approved
  * vg_lite_finish: restricted - not exported until context/ownership approved
  * vibrator_cancel: restricted - not exported until context/ownership approved
