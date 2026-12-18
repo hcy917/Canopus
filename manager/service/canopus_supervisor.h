@@ -40,8 +40,7 @@ extern "C" {
 #define CANOPUS_SUP_STATUS_SEQ_BEGIN_OFF 36u
 #define CANOPUS_SUP_STATUS_SEQ_END_OFF   40u
 #define CANOPUS_SUP_STATUS_MODULE_ERROR_OFF 44u
-/* Result of the last SCAN: new | updated << 8 | failed << 16 | scanned << 24
- * (each saturating at 255). */
+/* Wire offset 88 in CPS1 is reserved zero (former manual SCAN summary). */
 #define CANOPUS_SUP_STATUS_SCAN_OFF      88u
 #define CANOPUS_SUP_STATUS_RETRIES       4u
 
@@ -82,10 +81,10 @@ enum canopus_sup_command {
      * The installer watchface invokes this from a Lua/LVGL event turn before
      * staged native-app publication. */
     CANOPUS_SUP_CMD_RESTORE_AFTER_BOOT,
-    /* Discover native receipt/artifact pairs completed in the Canopus inbox. */
-    CANOPUS_SUP_CMD_SCAN,
+    CANOPUS_SUP_CMD_SCAN, /* removed: manual inbox scan removed; opcode reserved */
     /* Leave safe mode at the next boot; arg0 is a canopus_safe_exit_action. */
     CANOPUS_SUP_CMD_EXIT_SAFE_MODE,
+    CANOPUS_SUP_CMD_OPEN_MANAGER,
 };
 
 /* Stable supervisor error codes (CAN-P1-008). `error_code` holds the
@@ -114,12 +113,13 @@ enum canopus_sup_error {
     CANOPUS_SUP_ERR_DESCRIPTOR_INVALID = -19,
     CANOPUS_SUP_ERR_ACTIVATE = -20,
     CANOPUS_SUP_ERR_NOMEM = -21,       /* no heap domain could hold the image */
-    CANOPUS_SUP_ERR_UPDATE_FALLBACK = -22, /* new generation failed to load; previous one restored */
+    CANOPUS_SUP_ERR_UPDATE_FALLBACK = -22, /* new generation failed; previous one selected */
     CANOPUS_SUP_ERR_NO_PREV = -23,     /* rollback requested but no other generation exists */
     CANOPUS_SUP_ERR_UPDATE_ABANDONED = -24, /* pending generation failed verification at switch */
     CANOPUS_SUP_ERR_UNSTABLE = -25,    /* module never stayed up through consecutive boots; disabled */
     CANOPUS_SUP_ERR_LAUNCHER = -26,    /* a launcher entry could not be registered with the firmware */
     CANOPUS_SUP_ERR_NOT_SAFE_MODE = -27, /* EXIT_SAFE_MODE outside safe mode */
+    CANOPUS_SUP_ERR_LOAD_FINALIZE = -28, /* loader finalize failed (e.g. MPU region pool exhausted) */
     /* Exact-target installer diagnostics. These stay in the CPS1 status record
      * so a constrained watchface can surface a deterministic failing stage. */
     CANOPUS_SUP_ERR_STAGE_PATH = -101,
@@ -195,7 +195,7 @@ enum canopus_safe_exit_action {
  * module is rolled back to its older generation when one exists, otherwise
  * disabled with CANOPUS_SUP_ERR_UNSTABLE. */
 #define CANOPUS_SUP_START_LIMIT 2u
-#define CANOPUS_SUP_STABLE_MS   60000u
+#define CANOPUS_SUP_STABLE_MS   30000u
 
 /* CAN-P0-003: maximum length of a staged-object token. INSTALL never
  * accepts an arbitrary path; only a bounded basename token is allowed. */
@@ -205,8 +205,10 @@ enum canopus_safe_exit_action {
 #define CANOPUS_SUP_DIAG_QUERY_MAGIC 0x43514431u /* "CQD1" */
 
 #define CANOPUS_SUP_MODULE_ID_MAX 32u
-/* One shared namespace for managed native applications, independent of UI slots. */
-#define CANOPUS_SUP_NATIVE_APP_FIRST_ID 0xCCu
+/* One shared namespace for managed native applications, independent of UI slots.
+ * 0xCC is reserved for legacy direct-install modules (lyra_player <= 0.2.1). */
+#define CANOPUS_SUP_NATIVE_APP_LEGACY_ID 0xCCu
+#define CANOPUS_SUP_NATIVE_APP_FIRST_ID 0xCDu
 #define CANOPUS_SUP_NATIVE_APP_IDS CANOPUS_SUP_MODULE_SLOTS
 #define CANOPUS_SUP_NATIVE_PACKAGE_MAX (19u + CANOPUS_SUP_MODULE_ID_MAX)
 enum canopus_sup_native_app_status {
@@ -219,11 +221,9 @@ enum canopus_sup_native_app_status {
 /* Public slot flag bits (CPS1 / v2 query). */
 #define CANOPUS_SUP_FLAG_HAS_PREV       (1u << 0) /* the other generation holds a package */
 #define CANOPUS_SUP_FLAG_UPDATE_PENDING (1u << 1) /* generation switch applies at next load */
-/* Registry slot flags (version 2, same 784-byte shape): bit0 = active
- * generation (0 = A, 1 = B), bit1 = pending generation switch, bits 2..31 =
- * zigzag-encoded activation error. Each module keeps two package generations
- * (A/B); an update is written to the inactive one and activated by flipping
- * the registry bit, so the running generation is never modified in place. */
+/* Registry slot flags: bit 0 is the legacy A/B selector, bit 1 is the
+ * next-boot switch, and bits 2..31 encode the activation error. The high
+ * byte of the intent word carries the three-generation selectors. */
 #define CANOPUS_SUP_REG_FLAG_ACTIVE_B   (1u << 0)
 #define CANOPUS_SUP_REG_FLAG_PENDING    (1u << 1)
 #define CANOPUS_SUP_REGISTRY_ERROR_SHIFT 2u
@@ -243,13 +243,13 @@ enum canopus_sup_intent {
  * mutation, read back at supervisor load. Format:
  *   header (16): u32 magic "CRD1", u32 version, u32 module_count, u32 rsvd
  *   16 slots x 48: module_id[32] + u32 class + u32 version + u32 flags/error +
- *                  u32 intent (bits 0..7) | starts << 8 | native_app_id << 16
+ *                  u32 intent (bits 0..7) | starts << 8 | native_app_id << 16 | generations << 24
  * Registry flags: see CANOPUS_SUP_REG_FLAG_*; bits 2..31 retain a zigzag-encoded
  * activation error. Old files used zero in those bits and remain valid.
  * The slot table is the in-memory source of truth; the registry is the
  * boot-time restore source. */
 #define CANOPUS_SUP_REGISTRY_MAGIC   0x31524443u /* "CRD1" */
-#define CANOPUS_SUP_REGISTRY_VERSION 2u
+#define CANOPUS_SUP_REGISTRY_VERSION 3u
 #define CANOPUS_SUP_REGISTRY_HEADER  16u
 #define CANOPUS_SUP_REGISTRY_SLOT_SIZE 48u
 #define CANOPUS_SUP_REGISTRY_SIZE \
@@ -286,6 +286,8 @@ struct canopus_sup_module_v1 {
     uint8_t native_app_id;
     uint8_t native_app_status;
     uint32_t started_ms;
+    uint8_t previous_gen; /* Registry selector: 0 = absent, 1..3 = A..C. */
+    uint8_t activation_failed; /* Loaded this session, but activate() did not succeed. */
 };
 
 /* Supervisor model. */
@@ -298,7 +300,6 @@ struct canopus_supervisor_v1 {
     uint32_t pending_state;    /* CANOPUS_RESULT_* */
     uint32_t flags;
     uint32_t error_code;
-    uint32_t scan_summary;     /* see CANOPUS_SUP_STATUS_SCAN_OFF */
     struct canopus_sup_module_v1 modules[CANOPUS_SUP_MODULE_SLOTS];
     int32_t  selected;         /* arg0 from the last command */
     int32_t  loading_slot;     /* slot allowed to self-register during insmod */
@@ -324,6 +325,7 @@ struct canopus_supervisor_v1 {
     uint8_t boot_restored;
     uint8_t boot_notice_ready;
     uint8_t boot_notice_sent;
+    uint8_t registry_restore_failed;
     /* CAN-P0-008: v2 transport state. `last_kind` is 0 for a legacy CPC1
      * command, 1 for a v2 CPC2 request; a read returns the stored v2
      * response when the last write was v2, else the legacy CPS1 status. */
@@ -363,6 +365,19 @@ struct canopus_supervisor_v1 {
 uint32_t canopus_supervisor_upload(struct canopus_supervisor_v1 *sup,
                                   uint32_t command, const uint8_t *payload,
                                   uint32_t len);
+
+#define CANOPUS_SUP_GENERATIONS 3u
+uint32_t canopus_supervisor_resource_dir(char *out, const char *id, uint32_t gen);
+const char *canopus_supervisor_resolve_bundled_path(
+    const struct canopus_supervisor_v1 *sup, uint32_t slot,
+    const char *path, char *buffer, uint32_t capacity);
+int canopus_supervisor_clear_resources(struct canopus_supervisor_v1 *sup,
+                                      const char *id, uint32_t gen);
+int canopus_supervisor_publish_resources(struct canopus_supervisor_v1 *sup,
+                                        const char *id, uint32_t gen, int uploaded);
+int canopus_supervisor_upload_matches(const struct canopus_supervisor_v1 *sup,
+                                    const char *id);
+void canopus_supervisor_discard_upload(struct canopus_supervisor_v1 *sup);
 
 /* Lifecycle helpers reused from the portable runtime. */
 int canopus_supervisor_init(struct canopus_supervisor_v1 *sup,
@@ -488,6 +503,11 @@ void canopus_supervisor_connect_release(uint32_t slot);
  * has no entry or no loaded module. */
 int canopus_supervisor_ui_entry(struct canopus_supervisor_v1 *sup, uint32_t slot,
                                 struct canopus_ui_entry_v1 *out);
+/* The QuickApp Feature descriptions modules published (ADR-CAN-014):
+ * CANOPUS_QUICKAPP_FEATURES entries, NULL where free. The platform's routed
+ * dispatch reads them on each starting QuickApp's JS task while the module
+ * owner writes whole entries, so a reader sees a description or NULL. */
+const void *const volatile *canopus_supervisor_quickapp_features(void);
 /* Owner-task services: posts run only on the next foreground UI heartbeat,
  * after synchronous bus callbacks unwind. Release cancels pending work. */
 int32_t canopus_supervisor_ui_post(const struct canopus_context_v1 *ctx,
@@ -511,18 +531,14 @@ const char *canopus_supervisor_log_entry(uint32_t index, uint32_t *level,
 int canopus_supervisor_stage_token(struct canopus_supervisor_v1 *sup,
                                    const char *token);
 
-/* Imports every completed native Canopus staging pair through the
- * platform's list/import hooks and stages each (fresh install or update).
- * Same-or-older versions are already current and are not failures. Returns the
- * result state (COMPLETED, REBOOT_REQUIRED when an update was staged, FAILED
- * when nothing could be imported and something was rejected). */
-uint32_t canopus_supervisor_scan_packages(struct canopus_supervisor_v1 *sup);
-
 /* CAN-P0-005 revision (next-boot): persist the whole slot table (module id,
  * class, version, flags, boot intent) through the platform `persist` hook.
  * Returns 0 on success; a failure leaves the in-memory table authoritative
  * for the current session but the change will not survive reboot. */
 int canopus_supervisor_save_registry(struct canopus_supervisor_v1 *sup);
+/* Wire image of the slot table, without persisting it. */
+int canopus_supervisor_serialize_registry(struct canopus_supervisor_v1 *sup,
+                                          uint8_t *buf, uint32_t len);
 /* Restore the slot table from the platform `restore` hook. Absence of a
  * registry (fresh install) is not an error. Enabled intents are loaded via
  * the platform `load_module` hook; remove intents have their artifacts

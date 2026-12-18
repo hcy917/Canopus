@@ -40,7 +40,10 @@ struct canopus_sup_platform_v1 {
     int (*register_device)(void *cookie);
     int (*unregister_device)(void *cookie);
     /* Load a module slot. Returns the module's state on success
-     * (CANOPUS_STATE_ACTIVE / BOOT_RESIDENT) or -1 on failure. */
+     * (CANOPUS_STATE_ACTIVE / BOOT_RESIDENT / READY) or a negative
+     * diagnostic on failure; the core persists that value as the
+     * module's activation_error, so actionable failures should return
+     * their CANOPUS_SUP_ERR_* code instead of a generic -1. */
     int (*load_module)(void *cookie, uint32_t index,
                        const char *module_name, uint32_t lifecycle_class);
     /* Stage a native package when package_path is non-null. A payload-free
@@ -56,12 +59,13 @@ struct canopus_sup_platform_v1 {
     int (*persist)(void *cookie, const uint8_t *data, uint32_t len);
     /* Read the registry bytes. Returns 0 (present), 1 (absent) or -1. */
     int (*restore)(void *cookie, uint8_t *data, uint32_t len);
-    /* Package generations (A=0, B=1) and the client-written staging area.
+    /* Package generations (A=0, B=1, C=2) and the client-written staging area.
      * stage_verify: verify <token>'s staged receipt + artifact; on success
      *   fills the receipt's version/lifecycle and returns 0, else sets
      *   sup->error_code to the failing stage and returns -1.
      * stage_commit: move the verified staged package into generation `gen`
-     *   of <token> (replacing whatever was there). Returns 0.
+     *   of <token>. This generation is not referenced by the registry yet.
+     *   Returns 0 after the ELF, receipt and bundled resources are in place.
      * gen_exists: a receipt file is present for (token, gen).
      * gen_verify: full receipt + artifact verification of (token, gen);
      *   fills version/lifecycle; 0 on success.
@@ -90,9 +94,6 @@ struct canopus_sup_platform_v1 {
     void *(*dir_open)(void *cookie, const char *path);
     int (*dir_read)(void *cookie, void *dir, void *out_entry);
     int (*dir_close)(void *cookie, void *dir);
-    /* Enumerate completed native staging pairs in the Canopus inbox.
-     * Returns 0 for an id, 1 at EOF, negative on error. */
-    int (*list_packages)(void *cookie, uint32_t index, char *id);
     /* Monotonic milliseconds (wraps at 2^32). Optional: without it the TIME
      * service group is absent. */
     uint32_t (*monotonic_ms)(void *cookie);
@@ -181,11 +182,34 @@ struct canopus_sup_platform_v1 {
     uint32_t (*l2_request_slots)(void *cookie);
     /* Remove one empty directory. Optional; returns negative errno on failure. */
     int (*dir_remove)(void *cookie, const char *path);
+    int (*open_manager)(void *cookie);
     /* Reserve existing firmware apps when allocating a managed identity.
      * Returns 1 when occupied, 0 when free, or a negative error. */
     int (*native_app_id_in_use)(void *cookie, uint16_t app_id);
+    /* Publish the Manager's launcher icon when the launcher page is alive: 0 once
+     * published for it, negative while it is not. Optional. */
+    int (*publish_launcher)(void *cookie);
+    /* The device this target pack is for: its marketing name and panel size
+     * in pixels. "" and 0 x 0 when the pack does not say. */
+    const char *device_model;
+    uint16_t display_width;
+    uint16_t display_height;
+    /* Optional stock preset when the firmware has no duration-based API. */
+    int (*vibrate_preset)(void *cookie, uint32_t preset);
+    /* Optional watchface-installer completion, after registry persistence and
+     * response encoding. Native package transports do not invoke it. */
+    void (*finish_installer)(void *cookie, const char *token);
+    /* QuickApp Features (ADR-CAN-014): route every QuickApp started from now
+     * on through the Supervisor, which registers each description of
+     * canopus_supervisor_quickapp_features() into it on its JS task. 0 once
+     * routed (also when it already was), BUSY when the firmware's framework is
+     * missing or its dispatch is not the stock one. Optional. */
+    int (*quickapp_route)(void *cookie);
 };
 
+/* The exact-target quickapp_route, where the target pack has the QuickApp
+ * dispatch (canopus_supervisor_quickapp.c). */
+int canopus_sup_quickapp_route(void *cookie);
 int canopus_sup_l2_start(void);
 void canopus_sup_l2_poll(void);
 /* Registers `poll` on the L2 owner timer, bootstrapping that timer if needed. */

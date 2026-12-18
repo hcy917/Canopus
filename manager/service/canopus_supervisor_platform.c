@@ -45,27 +45,52 @@
  * resolves paths before checking the /dev, /proc and /sys deny prefixes).
  * Keep this outside /data, which is a mounted filesystem. */
 #define CANOPUS_SUP_INSTALLER_PATH "/canopus/install"
+/* Read-only wire image of the slot table. The REDMI Watch 6 VFS refuses to
+ * create files from the supervisor's call path, so the installer watchface
+ * reads this node and writes /data/canopus/registry.bin itself. */
+#define CANOPUS_SUP_REGISTRY_DEVICE_PATH "/canopus/registry"
 #define CANOPUS_SUP_INBOX_ROOT "/data/canopus/inbox/"
 /* Package kinds: generation A, generation B, and the staging area the
  * miwear client writes to. The client only ever writes the NEXT pair. */
-enum { SUP_KIND_A = 0, SUP_KIND_B = 1, SUP_KIND_NEXT = 2, SUP_KIND_COUNT = 3 };
+enum { SUP_KIND_NEXT = CANOPUS_SUP_GENERATIONS, SUP_KIND_UPLOAD, SUP_KIND_COUNT };
 static const char *const s_receipt_suffix[SUP_KIND_COUNT] = {
-    ".cmi", ".cmi.b", ".cmi.next"};
+    ".cmi", ".cmi.b", ".cmi.c", ".cmi.next", ".cmi.upload"};
 static const char *const s_module_suffix[SUP_KIND_COUNT] = {
-    ".ko", ".ko.b", ".ko.next"};
-#define CANOPUS_SUP_PATH_MAX 224u
+    ".ko", ".ko.b", ".ko.c", ".ko.next", ".ko.upload"};
+/* Longest path is the inbox root, a module id and the staging suffix:
+ * 19 + (CANOPUS_SUP_MODULE_ID_MAX - 1) + 11 + 1 = 62 bytes. The constructor runs
+ * on the firmware's exec-task stack, where a 224-byte path buffer overflowed it
+ * on 3.1.28 (reset before /dev/canopus registered its first page). */
+#define CANOPUS_SUP_PATH_MAX 64u
 /* Read granularity for the hash/verify readbacks; larger blocks mean fewer
  * flash syscalls per byte. */
 #define CANOPUS_SUP_READ_CHUNK 1024u
+/* NuttX open() flag encoding. Both generations use the MIwear values derived
+ * from 3.1.28/3.1.190 (read 1, write 2, O_CREAT 4) - vfs_open 0x1c157d24 on the
+ * REDMI Watch 6 gates the mode argument on flag bit 2 exactly like the Band 9
+ * images. A read needs O_RDONLY 1 there: with 0 every read of a staged file
+ * fails with EACCES, which blocked the receipt read (diagnostic -1213). */
+#if defined(CANOPUS_MGR_REDMI_WATCH)
+#define CANOPUS_SUP_NUTTX_O_RDONLY 1
+#define CANOPUS_SUP_NUTTX_O_WRONLY 2u
+#define CANOPUS_SUP_NUTTX_O_RDWR 3u
+/* vfs_open 0x1c157d24 reads the mode argument only when flag bit 2 is set
+ * (`TST.W R2,#4` in the prologue), so O_CREAT is 4 here, not 0x40. */
+#define CANOPUS_SUP_NUTTX_O_CREAT 4u
+#define CANOPUS_SUP_NUTTX_O_TRUNC 0x200u
+#else
 #define CANOPUS_SUP_NUTTX_O_RDONLY 1
 #define CANOPUS_SUP_NUTTX_O_WRONLY 2u
 #define CANOPUS_SUP_NUTTX_O_CREAT 0x4u
 #define CANOPUS_SUP_NUTTX_O_RDWR (CANOPUS_SUP_NUTTX_O_RDONLY | CANOPUS_SUP_NUTTX_O_WRONLY)
+#define CANOPUS_SUP_NUTTX_O_TRUNC 0u
+#endif
 #define CANOPUS_SUP_DEVICE_MODE 438u /* 0666 */
 #define CANOPUS_SUP_FOPS_WORDS 12u   /* matches the stock file_operations table */
 /* Next-boot registry persistence (see canopus_supervisor.h for the format). */
 #define CANOPUS_SUP_REGISTRY_PATH "/data/canopus/registry.bin"
 #define CANOPUS_SUP_REGISTRY_TMP_PATH "/data/canopus/registry.tmp"
+#define CANOPUS_SUP_REGISTRY_BAK_PATH "/data/canopus/registry.bak"
 
 /* Targets that expose a second allocator domain route the loader's throwaway
  * buffers there; everywhere else this collapses to the default heap. Only the
@@ -149,6 +174,9 @@ static const struct canopus_hook_code_view s_hook_code_view = {
  * driver expects. */
 static file_operations s_fops;
 static file_operations s_installer_fops;
+#if defined(CANOPUS_MGR_REDMI_WATCH)
+static file_operations s_registry_fops;
+#endif
 
 CANOPUS_STATIC_ASSERT(sizeof(file_operations) == 0x30u,
                       "file_operations must match the 12-word stock table");
@@ -158,7 +186,7 @@ CANOPUS_STATIC_ASSERT(CANOPUS_SUP_FOPS_WORDS * 4u == sizeof(file_operations),
 static int sup_register_driver_exact(const char *path, const void *fops,
                                      void *private_data)
 {
-#ifdef CANOPUS_SUP_BAND9_BOOTSTRAP
+#if defined(CANOPUS_SUP_BAND9_BOOTSTRAP) && defined(CANOPUS_SUP_BAND9_INODE_REGISTER)
     typedef int (*lock_fn)(void);
     typedef int (*reserve_fn)(const char *, void **);
     typedef int (*unlock_fn)(void);
@@ -173,11 +201,15 @@ static int sup_register_driver_exact(const char *path, const void *fops,
 
     if (result < 0) return result;
     result = reserve_inode(path, (void **)&inode);
+    if (result != 0) {
+        (void)unlock_inode();
+        return result;
+    }
     if (result == 0) {
         type = *(uint16_t *)(void *)(inode + 14u);
         *(const void **)(void *)(inode + 16u) = fops;
         *(uint16_t *)(void *)(inode + 14u) =
-            (uint16_t)((type & UINT16_C(0xFFF0)) | UINT16_C(7));
+            (uint16_t)((type & UINT16_C(0xFFF0)) | UINT16_C(1));
         *(void **)(void *)(inode + 28u) = private_data;
     }
     unlock_result = unlock_inode();
@@ -238,6 +270,21 @@ static int32_t sup_installer_read(void *filep, void *buffer, uint32_t count)
     (void)canopus_sup_l2_start();
     return canopus_supervisor_installer_read(canopus_supervisor_get(), buffer, count);
 }
+
+#if defined(CANOPUS_MGR_REDMI_WATCH)
+static int32_t sup_registry_device_read(void *filep, void *buffer, uint32_t count)
+{
+    uint8_t record[CANOPUS_SUP_REGISTRY_SIZE];
+    (void)filep;
+    if (buffer == 0 || count < sizeof(record)) return -1;
+    if (canopus_supervisor_serialize_registry(canopus_supervisor_get(), record,
+                                              sizeof(record)) != 0) {
+        return -1;
+    }
+    canopus_memcpy(buffer, record, sizeof(record));
+    return (int32_t)sizeof(record);
+}
+#endif
 
 static int32_t sup_installer_write(void *filep, const void *buffer, uint32_t count)
 {
@@ -303,12 +350,22 @@ static int sup_register_device(void *cookie)
         return -(CANOPUS_SUP_REGISTER_VERIFY_ERRNO_BASE + error);
     }
     (void)close_file(fd);
+#if defined(CANOPUS_MGR_REDMI_WATCH)
+    s_registry_fops.open = (void *)(uintptr_t)&sup_control_open;
+    s_registry_fops.close = (void *)(uintptr_t)&sup_control_close;
+    s_registry_fops.read = (void *)(uintptr_t)&sup_registry_device_read;
+#endif
     rc = sup_register_driver_exact(CANOPUS_SUP_INSTALLER_PATH,
                                    (const void *)&s_installer_fops, (void *)0);
     if (rc != 0) return rc;
     fd = open_file(CANOPUS_SUP_INSTALLER_PATH, CANOPUS_SUP_NUTTX_O_RDONLY);
     if (fd < 0) return -(CANOPUS_SUP_REGISTER_VERIFY_ERRNO_BASE + 2);
     (void)close_file(fd);
+#if defined(CANOPUS_MGR_REDMI_WATCH)
+    rc = sup_register_driver_exact(CANOPUS_SUP_REGISTRY_DEVICE_PATH,
+                                   (const void *)&s_registry_fops, (void *)0);
+    if (rc != 0) return rc;
+#endif
     (void)canopus_sup_l2_start();
     return 0;
 }
@@ -515,6 +572,8 @@ static int sup_write_all(const char *path, const void *data, uint32_t size)
     if (path == 0 || data == 0 || size == 0u) {
         return CANOPUS_SUP_ERR_REGISTRY_OPEN;
     }
+    /* No O_TRUNC: the callers unlink the name first, so the descriptor always
+     * starts on an empty file. */
     fd = open_file(path, CANOPUS_SUP_NUTTX_O_WRONLY | CANOPUS_SUP_NUTTX_O_CREAT,
                    CANOPUS_SUP_DEVICE_MODE);
     if (fd < 0) {
@@ -531,6 +590,12 @@ static int sup_write_all(const char *path, const void *data, uint32_t size)
         }
         used += (uint32_t)written;
     }
+#ifdef CANOPUS_SUP_NUTTX_FSYNC
+    {
+        typedef int (*fsync_fn)(int);
+        (void)((fsync_fn)(uintptr_t)CANOPUS_SUP_NUTTX_FSYNC)(fd);
+    }
+#endif
     if (close_file(fd) < 0) {
         sup_registry_diag(CANOPUS_SUP_REG_STAGE_CLOSE_TMP, sup_registry_errno());
         return CANOPUS_SUP_ERR_REGISTRY_CLOSE;
@@ -636,7 +701,9 @@ static int sup_verify_kind(
         *diagnostic = CANOPUS_SUP_ERR_STAGE_ARTIFACT;
         return -1;
     }
-    *diagnostic = CANOPUS_SUP_ERR_NONE;
+    /* *diagnostic is written only on failure: the load path passes the
+     * Supervisor's error_code, and a later module that verifies must not wipe
+     * an earlier slot's failure out of the same RESTORE_AFTER_BOOT. */
     return 0;
 }
 
@@ -647,7 +714,9 @@ static int sup_stage_verify(void *cookie, const char *token, uint32_t *version,
     struct canopus_install_receipt_v1 receipt;
     uint32_t diagnostic;
     (void)cookie;
-    if (sup_verify_kind(token, SUP_KIND_NEXT, &receipt, &diagnostic) != 0) {
+    uint32_t kind = canopus_supervisor_upload_matches(sup, token)
+        ? SUP_KIND_UPLOAD : SUP_KIND_NEXT;
+    if (sup_verify_kind(token, kind, &receipt, &diagnostic) != 0) {
         sup->error_code = diagnostic;
         return -1;
     }
@@ -661,7 +730,7 @@ static int sup_gen_exists(void *cookie, const char *token, uint32_t gen)
     char path[CANOPUS_SUP_PATH_MAX];
     uint32_t magic;
     (void)cookie;
-    if (gen > 1u || sup_make_path(path, token, s_receipt_suffix[gen]) != 0) return 0;
+    if (gen >= SUP_KIND_NEXT || sup_make_path(path, token, s_receipt_suffix[gen]) != 0) return 0;
     return sup_read_exact(path, &magic, sizeof(magic), 0) == 0;
 }
 
@@ -671,7 +740,7 @@ static int sup_gen_verify(void *cookie, const char *token, uint32_t gen,
     struct canopus_install_receipt_v1 receipt;
     uint32_t diagnostic;
     (void)cookie;
-    if (gen > 1u ||
+    if (gen >= SUP_KIND_NEXT ||
         sup_verify_kind(token, gen, &receipt, &diagnostic) != 0) {
         return -1;
     }
@@ -680,28 +749,27 @@ static int sup_gen_verify(void *cookie, const char *token, uint32_t gen,
     return 0;
 }
 
-/* Replaces generation `gen` with the staged pair. The receipt is the commit
- * record: it is removed first and renamed in last, so a partial move leaves a
- * generation that fails verification instead of one that verifies wrongly. */
+/* Prepare the unreferenced generation. Only the later registry rename
+ * publishes it, so an interrupted move cannot select the spare files. */
 static int sup_stage_commit(void *cookie, const char *token, uint32_t gen)
 {
-    char from_receipt[CANOPUS_SUP_PATH_MAX];
-    char from_module[CANOPUS_SUP_PATH_MAX];
-    char to_receipt[CANOPUS_SUP_PATH_MAX];
-    char to_module[CANOPUS_SUP_PATH_MAX];
+    struct canopus_supervisor_v1 *sup = canopus_supervisor_get();
+    char from[CANOPUS_SUP_PATH_MAX], to[CANOPUS_SUP_PATH_MAX];
+    int uploaded = canopus_supervisor_upload_matches(sup, token);
+    uint32_t kind = uploaded ? SUP_KIND_UPLOAD : SUP_KIND_NEXT;
+    int rc = -1;
     (void)cookie;
-    if (gen > 1u ||
-        sup_make_path(from_receipt, token, s_receipt_suffix[SUP_KIND_NEXT]) != 0 ||
-        sup_make_path(from_module, token, s_module_suffix[SUP_KIND_NEXT]) != 0 ||
-        sup_make_path(to_receipt, token, s_receipt_suffix[gen]) != 0 ||
-        sup_make_path(to_module, token, s_module_suffix[gen]) != 0) {
-        return -1;
+    if (gen < SUP_KIND_NEXT && (!uploaded || !sup->resource_upload.active) &&
+        canopus_supervisor_publish_resources(sup, token, gen, uploaded) == 0 &&
+        sup_make_path(from, token, s_module_suffix[kind]) == 0 &&
+        sup_make_path(to, token, s_module_suffix[gen]) == 0 &&
+        sup_rename_path(from, to) == 0 &&
+        sup_make_path(from, token, s_receipt_suffix[kind]) == 0 &&
+        sup_make_path(to, token, s_receipt_suffix[gen]) == 0) {
+        rc = sup_rename_path(from, to);
     }
-    (void)sup_unlink_path(to_receipt);
-    (void)sup_unlink_path(to_module);
-    if (sup_rename_path(from_module, to_module) != 0) return -1;
-    if (sup_rename_path(from_receipt, to_receipt) != 0) return -1;
-    return 0;
+    if (uploaded && !sup->resource_upload.active) canopus_supervisor_discard_upload(sup);
+    return rc;
 }
 
 #ifdef CANOPUS_SUP_CUSTOM_LOADER
@@ -806,48 +874,49 @@ static int sup_loader_finalize(void *cookie, void *allocation,
     if (id < 0) return -1;
     loaded->mpu_regions[loaded->mpu_region_count++] = (uint8_t)id;
     return 0;
+#elif !CANOPUS_BAND9_IMAGE_MPU_LEASE
+    /* The image shares the Supervisor's Umem placement, which the privileged
+     * default map already makes executable and writable (stage2 leases
+     * nothing for the Supervisor there either), so the module's own text is
+     * patchable for inline hooks and no MPU region is spent on it. */
+    (void)cookie; (void)allocation; (void)size; (void)regions; (void)region_count;
+    return code_base == data_base ? 0 : -1;
 #else
+    /* Tasks that run unprivileged reach code only through an MPU region.
+     * The logical regions are contiguous and all leased RW+X (text stays
+     * writable so inline hooks can patch the module's own functions), so a
+     * single MPU region covers the whole image. Spending two regions per
+     * module exhausts the pool: the firmware keeps regions 0-2 and the
+     * Supervisor leases one, leaving five -- the third module then fails to
+     * load with a generic error. One region per module doubles the headroom. */
     struct sup_loaded_module *loaded = cookie;
     uint32_t i;
-    uint32_t physical_count;
     uint32_t region;
-    uint32_t base;
     uint32_t length;
-    uint32_t access;
-    uint32_t target_base = data_base;
     (void)allocation;
-    (void)size;
 
     if (code_base != data_base) return -1; /* no second view on this target */
     if (region_count < 2u || region_count > 3u ||
-        regions[0].kind != CANOPUS_ELF_REGION_EXEC) return -1;
-    physical_count = regions[1].kind == CANOPUS_ELF_REGION_RO ?
-                     region_count - 1u : region_count;
-    for (i = 0u; i < physical_count; i++) {
-        region = canopus_fw_mpu_region_allocate();
-        if (region > 7u) goto fail;
-        loaded->mpu_regions[loaded->mpu_region_count++] = (uint8_t)region;
-        if (i == 0u && regions[1].kind == CANOPUS_ELF_REGION_RO) {
-            base = target_base + regions[0].offset;
-            length = regions[0].size + regions[1].size;
-            access = 1u;
-        } else {
-            uint32_t logical = i +
-                (regions[1].kind == CANOPUS_ELF_REGION_RO ? 1u : 0u);
-            base = target_base + regions[logical].offset;
-            length = regions[logical].size;
-            access = regions[logical].kind == CANOPUS_ELF_REGION_EXEC ? 1u :
-                     (regions[logical].kind == CANOPUS_ELF_REGION_RW ? 0u : 4u);
-        }
-        if (canopus_fw_mpu_region_configure(region, base, length, access, 1u) != 0) {
-            goto fail;
-        }
+        regions[0].kind != CANOPUS_ELF_REGION_EXEC ||
+        regions[0].offset != 0u) return -1;
+    length = 0u;
+    for (i = 0u; i < region_count; i++) {
+        if (regions[i].offset != length ||
+            regions[i].size > size - length) return -1;
+        length += regions[i].size;
+    }
+    region = canopus_fw_mpu_region_allocate();
+    if (region > 7u) return -1;
+    loaded->mpu_regions[loaded->mpu_region_count++] = (uint8_t)region;
+    if (canopus_fw_mpu_region_configure(region, data_base, length,
+                                        CANOPUS_BAND9_RW_ACCESS_ATTR,
+                                        CANOPUS_BAND9_EXEC_MEM_ATTR) != 0) {
+        goto fail;
     }
     return 0;
 
 fail:
     while (loaded->mpu_region_count != 0u) {
-        uint32_t region;
         loaded->mpu_region_count--;
         region = loaded->mpu_regions[loaded->mpu_region_count];
         *(volatile uint32_t *)(uintptr_t)0xE000ED98u = region;
@@ -899,14 +968,16 @@ static int sup_load_custom(const char *path, uint32_t artifact_size,
     struct canopus_elf_loader_ops ops;
     uint8_t *elf;
     void *scratch;
+    uint32_t sections;
     int rc;
 
     if (loaded->image.allocation != 0) return CANOPUS_ELF_LOAD_INVALID;
     if (sup_read_artifact(path, artifact_size, &elf) != 0) {
         return CANOPUS_ELF_LOAD_NOMEM;
     }
+    sections = canopus_elf32_section_count(elf, artifact_size);
     scratch = canopus_fw_mm_memalign_scratch(32u,
-                                               CANOPUS_ELF32_SCRATCH_SIZE);
+                                               CANOPUS_ELF32_SCRATCH_BYTES(sections));
     if (scratch == 0) {
         canopus_fw_mm_free_scratch(elf);
         return CANOPUS_ELF_LOAD_NOMEM;
@@ -917,7 +988,8 @@ static int sup_load_custom(const char *path, uint32_t artifact_size,
     ops.release = sup_loader_release;
     ops.finalize = sup_loader_finalize;
     ops.invoke = sup_loader_invoke;
-    rc = canopus_elf32_load(elf, artifact_size, &ops, &loaded->image, scratch);
+    rc = canopus_elf32_load(elf, artifact_size, &ops, &loaded->image, scratch,
+                            sections);
     canopus_fw_mm_free_scratch(scratch);
     canopus_fw_mm_free_scratch(elf);
     return rc;
@@ -960,8 +1032,8 @@ static int sup_load_module(void *cookie, uint32_t index,
      * this firmware's verified public modlib API accepts paths only. */
     if (!sup_module_id_equal(sup->modules[index].module_id, module_name) ||
         sup_make_path(path, module_name,
-                      s_module_suffix[sup->modules[index].active_gen & 1u]) != 0 ||
-        sup_verify_kind(module_name, sup->modules[index].active_gen & 1u,
+                      s_module_suffix[sup->modules[index].active_gen]) != 0 ||
+        sup_verify_kind(module_name, sup->modules[index].active_gen,
                         &receipt, &sup->error_code) != 0 ||
         receipt.lifecycle_class != sup->modules[index].lifecycle_class ||
         receipt.lifecycle_class != lifecycle_class ||
@@ -976,9 +1048,22 @@ static int sup_load_module(void *cookie, uint32_t index,
             sup->loading_slot = -1;
             /* A heap that cannot hold this image is the one failure the
              * operator can act on (shrink the module, free a slot), so it
-             * gets its own code instead of the generic load error. */
+             * gets its own code instead of the generic load error. Finalize
+             * failure is the other actionable one: on lease targets it
+             * usually means the MPU region pool is exhausted (too many
+             * resident modules), which the generic code hid entirely. */
+            /* Return the diagnostic itself, not just error_code: the
+             * core records the return value as the module's persisted
+             * activation_error, which is what Manager and L2 module
+             * lists show after the transient error_code is cleared.
+             * Returning -1 here hid -21/-28 behind a generic -1. */
             if (load_rc == CANOPUS_ELF_LOAD_NOMEM) {
                 sup->error_code = CANOPUS_SUP_ERR_NOMEM;
+                return CANOPUS_SUP_ERR_NOMEM;
+            }
+            if (load_rc == CANOPUS_ELF_LOAD_FINALIZE) {
+                sup->error_code = CANOPUS_SUP_ERR_LOAD_FINALIZE;
+                return CANOPUS_SUP_ERR_LOAD_FINALIZE;
             }
             return -1;
         }
@@ -1005,7 +1090,7 @@ static int sup_load_module(void *cookie, uint32_t index,
             (void)((rmmod_fn)(uintptr_t)CANOPUS_SUP_RMMOD)(handle);
         }
 #endif
-        return -1;
+        return CANOPUS_SUP_ERR_DESCRIPTOR_MISSING;
     }
     return CANOPUS_STATE_READY;
 }
@@ -1027,6 +1112,8 @@ static int sup_remove_artifact(void *cookie, uint32_t index)
     module_id = (const char *)sup->modules[index].module_id;
     for (kind = 0u; kind < SUP_KIND_COUNT; kind++) {
         if (sup_make_path(path, module_id, s_receipt_suffix[kind]) != 0) return -1;
+        if (kind <= SUP_KIND_NEXT)
+            (void)canopus_supervisor_clear_resources(sup, module_id, kind);
         (void)sup_unlink_path(path);
         if (sup_make_path(path, module_id, s_module_suffix[kind]) != 0) return -1;
         (void)sup_unlink_path(path);
@@ -1044,7 +1131,16 @@ static int sup_registry_persist(void *cookie, const uint8_t *data, uint32_t len)
     /* Keep a failed temp file as evidence. A successful rename consumes it. */
     (void)sup_unlink_path(CANOPUS_SUP_REGISTRY_TMP_PATH);
     rc = sup_write_all(CANOPUS_SUP_REGISTRY_TMP_PATH, data, len);
+#if defined(CANOPUS_MGR_REDMI_WATCH)
+    if (rc != 0) {
+        /* The registry diagnostic keeps the failing stage and errno. The record
+         * stays on /canopus/registry for the installer watchface to publish, and
+         * reporting success keeps the slot change live in RAM. */
+        return 0;
+    }
+#else
     if (rc != 0) return rc;
+#endif
     if (sup_verify_file(CANOPUS_SUP_REGISTRY_TMP_PATH, data, len) != 0) {
         sup_registry_diag(CANOPUS_SUP_REG_STAGE_VERIFY_TMP, sup_registry_errno());
         return CANOPUS_SUP_ERR_REGISTRY_VERIFY_TMP;
@@ -1054,13 +1150,17 @@ static int sup_registry_persist(void *cookie, const uint8_t *data, uint32_t len)
         sup_registry_diag(CANOPUS_SUP_REG_STAGE_RENAME, sup_registry_errno());
         return CANOPUS_SUP_ERR_REGISTRY_RENAME;
     }
-    /* The temp readback above is the single publish-time check; the atomic
-     * rename does not need a second one. */
+    /* Best-effort redundant copy so a sudden reset mid-rename never leaves
+     * the slot table absent or truncated. */
+    if (sup_write_all(CANOPUS_SUP_REGISTRY_TMP_PATH, data, len) == 0) {
+        (void)sup_rename_path(CANOPUS_SUP_REGISTRY_TMP_PATH,
+                              CANOPUS_SUP_REGISTRY_BAK_PATH);
+    }
     sup_registry_diag_success();
     return 0;
 }
 
-static int sup_registry_restore(void *cookie, uint8_t *data, uint32_t len)
+static int sup_read_registry_file(const char *path, uint8_t *data, uint32_t len)
 {
     typedef int (*open_fn)(const char *, int, ...);
     typedef int (*close_fn)(int);
@@ -1069,16 +1169,10 @@ static int sup_registry_restore(void *cookie, uint8_t *data, uint32_t len)
     close_fn close_file = (close_fn)(uintptr_t)CANOPUS_SUP_NUTTX_CLOSE;
     read_fn read_file = (read_fn)(uintptr_t)CANOPUS_SUP_NUTTX_READ;
     uint32_t used = 0u;
-    int fd;
-
-    (void)cookie;
-    if (data == 0 || len == 0u || len > CANOPUS_SUP_REGISTRY_SIZE) {
-        return -1;
-    }
-    fd = open_file(CANOPUS_SUP_REGISTRY_PATH, CANOPUS_SUP_NUTTX_O_RDONLY);
+    int fd = open_file(path, CANOPUS_SUP_NUTTX_O_RDONLY);
     if (fd < 0) {
         int error = sup_registry_errno();
-        if (error == 2) return 1; /* ENOENT: fresh install */
+        if (error == 2) return 1; /* ENOENT */
         sup_registry_diag(CANOPUS_SUP_REG_STAGE_RESTORE_OPEN, error);
         return -1;
     }
@@ -1096,24 +1190,48 @@ static int sup_registry_restore(void *cookie, uint8_t *data, uint32_t len)
     return 0;
 }
 
+static int sup_registry_restore(void *cookie, uint8_t *data, uint32_t len)
+{
+    static const char *const paths[3] = {
+        CANOPUS_SUP_REGISTRY_PATH,
+        CANOPUS_SUP_REGISTRY_BAK_PATH,
+        CANOPUS_SUP_REGISTRY_TMP_PATH,
+    };
+    int saw_error = 0;
+    uint32_t i;
+
+    (void)cookie;
+    if (data == 0 || len == 0u || len > CANOPUS_SUP_REGISTRY_SIZE) {
+        return -1;
+    }
+    for (i = 0u; i < 3u; i++) {
+        int rc = sup_read_registry_file(paths[i], data, len);
+        if (rc == 0 && len >= 4u &&
+            ((uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+             ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24)) ==
+                CANOPUS_SUP_REGISTRY_MAGIC) {
+            return 0;
+        }
+        if (rc <= 0) saw_error = 1;
+    }
+    return saw_error ? -1 : 1;
+}
+
+static int sup_open_manager(void *cookie)
+{
+    (void)cookie;
+    return canopus_manager_native_open();
+}
+
+static int sup_publish_launcher(void *cookie)
+{
+    (void)cookie;
+    return canopus_manager_native_publish_launcher();
+}
+
 static int sup_stage_package(void *cookie, const char *token, uint32_t stage)
 {
-#ifdef CANOPUS_SUP_WATCHFACE_DELETE
-    typedef int (*watchface_delete_fn)(const char *);
-    watchface_delete_fn delete_watchface =
-        (watchface_delete_fn)(uintptr_t)CANOPUS_SUP_WATCHFACE_DELETE;
-#endif
-#ifdef CANOPUS_SUP_WATCHFACE_RESET
-    /* reset_watchface(force): the argument is forwarded to the firmware's
-     * refresh_cur_watchface. force == 0 rebuilds only when the current
-     * watchface record actually changed, which is exactly the post-delete
-     * case. Targets without a recovered reset callable skip the refresh. */
-    typedef int (*watchface_reset_fn)(int);
-    watchface_reset_fn watchface_reset =
-        (watchface_reset_fn)(uintptr_t)CANOPUS_SUP_WATCHFACE_RESET;
-#endif
     struct canopus_supervisor_v1 *sup = canopus_supervisor_get();
-    int staged;
 
     (void)cookie;
     /* Payload-free INSTALL is split across separate miwear callbacks so each
@@ -1133,74 +1251,52 @@ static int sup_stage_package(void *cookie, const char *token, uint32_t stage)
     /* Fresh install: verified package becomes generation A and the module is
      * registered disabled. Existing module: a strictly newer version goes to
      * the inactive generation and takes effect at the next load (staged = 1). */
-    staged = canopus_supervisor_stage_token(sup, token);
-    if (staged < 0) return -1;
-#ifdef CANOPUS_SUP_HEADLESS
-    /* Emulator test builds drive INSTALL from an NSH task, where the UI-side
-     * notification and watchface calls below block; skip them. */
+    return canopus_supervisor_stage_token(sup, token);
+}
+
+#ifndef CANOPUS_SUP_HEADLESS
+static void sup_finish_installer(void *cookie, const char *token)
+{
 #ifdef CANOPUS_SUP_WATCHFACE_DELETE
-    (void)delete_watchface;
+    typedef int (*watchface_delete_fn)(const char *);
+    watchface_delete_fn delete_watchface =
+        (watchface_delete_fn)(uintptr_t)CANOPUS_SUP_WATCHFACE_DELETE;
 #endif
 #ifdef CANOPUS_SUP_WATCHFACE_RESET
-    (void)watchface_reset;
+    /* reset_watchface(force): the argument is forwarded to the firmware's
+     * refresh_cur_watchface. force == 0 rebuilds only when the current
+     * watchface record actually changed, which is exactly the post-delete
+     * case. Targets without a recovered reset callable skip the refresh. */
+    typedef int (*watchface_reset_fn)(int);
+    watchface_reset_fn watchface_reset =
+        (watchface_reset_fn)(uintptr_t)CANOPUS_SUP_WATCHFACE_RESET;
 #endif
-    return staged;
-#endif
+    (void)cookie;
     if (canopus_manager_native_notify_module_installed() < 0) {
-        /* Registration has already committed a verified, disabled module.
+        /* The verified module and registry have already been committed.
          * Notification is a delivery side effect: preserve the installer page
          * for manual cleanup, but never roll back a valid installation merely
          * because the stock notification service rejects this message. */
-        return staged;
+        return;
     }
     /* The firmware watchface manager switches away before deleting an active
      * non-last watchface. Failure is non-fatal: installation remains complete
      * and the installer page can show diagnostics for manual removal. */
 #ifdef CANOPUS_SUP_WATCHFACE_DELETE
     (void)delete_watchface(token);
+#else
+    (void)token;
 #endif
 #ifdef CANOPUS_SUP_WATCHFACE_RESET
     /* Keeps the stock watchface layout consistent after the deletion. */
     (void)watchface_reset(0);
 #endif
-    return staged;
 }
-
-
-/* ---- native staging inbox ------------------------------------------- */
-#ifdef CANOPUS_SUP_NUTTX_OPENDIR
-static int sup_list_packages(void *cookie, uint32_t index, char *id)
-{
-    typedef void *(*opendir_fn)(const char *);
-    typedef const uint8_t *(*readdir_fn)(void *);
-    typedef int (*closedir_fn)(void *);
-    uint32_t seen = 0u;
-    const uint8_t *entry;
-    void *dir;
-    (void)cookie;
-    dir = ((opendir_fn)(uintptr_t)CANOPUS_SUP_NUTTX_OPENDIR)(CANOPUS_SUP_INBOX_ROOT);
-    if (dir == 0) return 1;
-    while ((entry = ((readdir_fn)(uintptr_t)CANOPUS_SUP_NUTTX_READDIR)(dir)) != 0) {
-        const char *name = (const char *)(entry + 1);
-        uint32_t n = (uint32_t)canopus_strnlen(name, 48u);
-        uint32_t i;
-        if (n <= 9u || n > 25u || canopus_strcmp(name + n - 9u, ".cmi.next") != 0)
-            continue;
-        canopus_memset(id, 0, CANOPUS_SUP_MODULE_ID_MAX);
-        for (i = 0u; i < n - 9u; i++) id[i] = name[i];
-        id[i] = '\0';
-        if (!canopus_install_module_id_valid((const uint8_t *)id)) continue;
-        if (seen++ == index) {
-            (void)((closedir_fn)(uintptr_t)CANOPUS_SUP_NUTTX_CLOSEDIR)(dir);
-            return 0;
-        }
-    }
-    (void)((closedir_fn)(uintptr_t)CANOPUS_SUP_NUTTX_CLOSEDIR)(dir);
-    return 1;
-}
+#define SUP_FINISH_INSTALLER sup_finish_installer
 #else
-#define sup_list_packages 0
+#define SUP_FINISH_INSTALLER 0
 #endif
+
 
 #ifdef CANOPUS_SUP_HEADLESS
 #define SUP_UI_PAGE_CLOSE 0
@@ -1210,7 +1306,11 @@ static int sup_list_packages(void *cookie, uint32_t index, char *id)
 static int sup_ui_page_close(void *cookie, uint32_t slot)
 {
     (void)cookie;
+#ifdef CANOPUS_SUP_UI_HOST_POLL
+    return canopus_manager_target_module_page_request_close(slot);
+#else
     return canopus_manager_target_module_page_close(slot);
+#endif
 }
 #define SUP_UI_PAGE_CLOSE sup_ui_page_close
 
@@ -1229,7 +1329,9 @@ static int sup_launcher_step(void *cookie)
 #define SUP_LAUNCHER_STEP sup_launcher_step
 #endif
 
-#if defined(CANOPUS_SUP_HEADLESS) || defined(CANOPUS_SUP_BAND9_BOOTSTRAP)
+#if defined(CANOPUS_SUP_HEADLESS) || \
+    (defined(CANOPUS_SUP_BAND9_BOOTSTRAP) && !defined(CANOPUS_MGR_APPINFO_1028) && \
+     !defined(CANOPUS_MGR_HAS_LAUNCHER_PUBLISH))
 #define SUP_APP_PUBLISH 0
 #define SUP_NATIVE_APP_ID_IN_USE 0
 #else
@@ -1247,6 +1349,12 @@ static int sup_native_app_id_in_use(void *cookie, uint16_t app_id)
 }
 #define SUP_APP_PUBLISH sup_app_publish
 #define SUP_NATIVE_APP_ID_IN_USE sup_native_app_id_in_use
+#endif
+
+#ifdef FW_QUICKAPP_FRAMEWORK
+#define SUP_QUICKAPP_ROUTE canopus_sup_quickapp_route
+#else
+#define SUP_QUICKAPP_ROUTE 0
 #endif
 
 static int sup_validate_receipt(void *cookie, const void *receipt)
@@ -1280,7 +1388,8 @@ static int sup_file_open(void *cookie, const char *path, uint32_t flags)
         ((flags & CANOPUS_FS_READ) == 0u || (flags & CANOPUS_FS_TRUNC) != 0u)) {
         (void)sup_unlink_path(path);
     }
-    fd = open_file(path, access | CANOPUS_SUP_NUTTX_O_CREAT, CANOPUS_SUP_DEVICE_MODE);
+    fd = open_file(path, access | CANOPUS_SUP_NUTTX_O_CREAT |
+                         CANOPUS_SUP_NUTTX_O_TRUNC, CANOPUS_SUP_DEVICE_MODE);
     if (fd < 0) return sup_negated_errno(fd);
     if ((flags & CANOPUS_FS_APPEND) != 0u && sup_file_seek(cookie, fd, 0, CANOPUS_FS_SEEK_END) < 0) {
         (void)sup_file_close(cookie, fd);
@@ -1293,7 +1402,7 @@ static int32_t sup_file_read(void *cookie, int fd, void *buffer, uint32_t size)
 {
     typedef int32_t (*read_fn)(int, void *, uint32_t);
     (void)cookie;
-    return ((read_fn)(uintptr_t)CANOPUS_SUP_NUTTX_READ)(fd, buffer, size);
+    return sup_negated_errno(((read_fn)(uintptr_t)CANOPUS_SUP_NUTTX_READ)(fd, buffer, size));
 }
 
 static int32_t sup_file_write(void *cookie, int fd, const void *buffer,
@@ -1301,14 +1410,14 @@ static int32_t sup_file_write(void *cookie, int fd, const void *buffer,
 {
     typedef int32_t (*write_fn)(int, const void *, uint32_t);
     (void)cookie;
-    return ((write_fn)(uintptr_t)CANOPUS_SUP_NUTTX_WRITE)(fd, buffer, size);
+    return sup_negated_errno(((write_fn)(uintptr_t)CANOPUS_SUP_NUTTX_WRITE)(fd, buffer, size));
 }
 
 static int sup_file_close(void *cookie, int fd)
 {
     typedef int (*close_fn)(int);
     (void)cookie;
-    return ((close_fn)(uintptr_t)CANOPUS_SUP_NUTTX_CLOSE)(fd);
+    return sup_negated_errno(((close_fn)(uintptr_t)CANOPUS_SUP_NUTTX_CLOSE)(fd));
 }
 
 static int sup_file_remove(void *cookie, const char *path)
@@ -1322,7 +1431,8 @@ static int64_t sup_file_seek(void *cookie, int fd, int64_t offset, int32_t whenc
 #ifdef CANOPUS_SUP_NUTTX_LSEEK
     typedef int64_t (*lseek_fn)(int, int64_t, int);
     (void)cookie;
-    return ((lseek_fn)(uintptr_t)CANOPUS_SUP_NUTTX_LSEEK)(fd, offset, whence);
+    int64_t rc = ((lseek_fn)(uintptr_t)CANOPUS_SUP_NUTTX_LSEEK)(fd, offset, whence);
+    return rc < 0 ? sup_negated_errno(-1) : rc;
 #else
     (void)cookie; (void)fd; (void)offset; (void)whence;
     return -1;
@@ -1407,7 +1517,12 @@ static int sup_file_stat_hook(void *cookie, const char *path, void *out_stat)
     {
         typedef int64_t (*lseek_fn)(int, int64_t, int);
         int64_t sz = ((lseek_fn)(uintptr_t)CANOPUS_SUP_NUTTX_LSEEK)(fd, 0, CANOPUS_FS_SEEK_END);
-        st->size = sz >= 0 ? (uint32_t)sz : 0u;
+        if (sz < 0) {
+            int rc = sup_negated_errno(-1);
+            (void)close_file(fd);
+            return rc;
+        }
+        st->size = sz > UINT32_MAX ? UINT32_MAX : (uint32_t)sz;
     }
 #endif
     (void)close_file(fd);
@@ -1461,7 +1576,7 @@ static int sup_dir_read(void *cookie, void *dir, void *entry)
     if (raw == 0) return 1; /* EOF */
     canopus_memset(de, 0, sizeof(*de));
     /* NuttX packs d_type at +0 and d_name at +1 (EVID-DIR-4155-001 /
-     * EVID-DIR-1043-001), also used by sup_list_packages above. */
+     * EVID-DIR-1043-001). */
     name = (const char *)raw + 1;
     length = (uint32_t)canopus_strnlen(name, sizeof(de->name));
     if (length > CANOPUS_FS_NAME_MAX) return CANOPUS_SVC_ERR_ARGUMENT;
@@ -1571,7 +1686,8 @@ static int sup_notify(void *cookie, const char *source, const char *title, const
 #define SUP_ENOMEM (-12)
 #define SUP_ENOSYS (-38)
 
-/* Battery: Band 10 Pro exposes three getters, Band 11 one snapshot copy. */
+/* Battery: Band 10 Pro exposes three getters, Band 11 one snapshot copy, Band 9 Pro
+ * 3.1.190 only the PowerManager globals. */
 #if defined(CANOPUS_SUP_PM_BATTERY_READY) && defined(CANOPUS_SUP_PM_BATTERY_LEVEL) && \
     defined(CANOPUS_SUP_PM_BATTERY_CHARGING)
 static int sup_battery_state(void *cookie, uint32_t *percent, int *charging)
@@ -1595,6 +1711,20 @@ static int sup_battery_state(void *cookie, uint32_t *percent, int *charging)
     (void)((snapshot_fn)(uintptr_t)CANOPUS_SUP_PM_BATTERY_SNAPSHOT)(snapshot);
     *charging = (snapshot[0] & 0xFFu) != 0u;
     *percent = snapshot[1];
+    return 0;
+}
+#define SUP_BATTERY_STATE sup_battery_state
+#elif defined(CANOPUS_SUP_PM_BATTERY_READY) && defined(CANOPUS_SUP_PM_BATTERY_STATE)
+/* No getter on this build: read the PowerManager's pair the snapshot copies
+ * elsewhere, charging byte at +0 and level word at +4. */
+static int sup_battery_state(void *cookie, uint32_t *percent, int *charging)
+{
+    typedef int (*ready_fn)(void);
+    const volatile uint32_t *state = (const volatile uint32_t *)(uintptr_t)CANOPUS_SUP_PM_BATTERY_STATE;
+    (void)cookie;
+    if (!((ready_fn)(uintptr_t)CANOPUS_SUP_PM_BATTERY_READY)()) return SUP_EBUSY;
+    *charging = (state[0] & 0xFFu) != 0u;
+    *percent = state[1];
     return 0;
 }
 #define SUP_BATTERY_STATE sup_battery_state
@@ -1822,6 +1952,40 @@ static int sup_vibrate_cancel(void *cookie)
 }
 #define SUP_VIBRATE sup_vibrate
 #define SUP_VIBRATE_CANCEL sup_vibrate_cancel
+#elif defined(CANOPUS_SUP_VIBRATOR_RUN) && \
+      defined(CANOPUS_SUP_VIBRATOR_CANCEL)
+static int s_vibration_id;
+
+static int sup_vibrate_preset(void *cookie, uint32_t preset)
+{
+    typedef int (*run_fn)(const void *);
+    /* o66 launcher scroll callback 0xc29a328 uses this stock tactile pulse. */
+    const uint32_t params[3] = {18u, 0u, 0u};
+    int id;
+    (void)cookie;
+
+    if (preset != CANOPUS_HAPTIC_CLICK) return CANOPUS_SVC_ERR_UNSUPPORTED;
+    id = ((run_fn)(uintptr_t)CANOPUS_SUP_VIBRATOR_RUN)(params);
+    if (id == -3 || id == -5) return CANOPUS_SVC_ERR_STATE;
+    if (id <= 0) return CANOPUS_SVC_ERR_IO;
+    s_vibration_id = id;
+    return 0;
+}
+
+static int sup_vibrate_cancel(void *cookie)
+{
+    typedef void (*cancel_fn)(int);
+    (void)cookie;
+    if (s_vibration_id > 0) {
+        ((cancel_fn)(uintptr_t)CANOPUS_SUP_VIBRATOR_CANCEL)(s_vibration_id);
+        s_vibration_id = 0;
+    }
+    return 0;
+}
+
+#define SUP_VIBRATE 0
+#define SUP_VIBRATE_CANCEL sup_vibrate_cancel
+#define SUP_VIBRATE_PRESET sup_vibrate_preset
 #elif defined(CANOPUS_SUP_VIBRATOR_RUN) && defined(CANOPUS_SUP_VIBRATOR_CANCEL)
 /* Band 11 plays through miwear_vibrator_run: a 20-byte parameter block whose
  * kind byte (+9) 2 selects a waveform; +16 points at {count, segments}, each
@@ -1894,6 +2058,9 @@ static int sup_vibrate_cancel(void *cookie)
 #define SUP_VIBRATE 0
 #define SUP_VIBRATE_CANCEL 0
 #endif
+#ifndef SUP_VIBRATE_PRESET
+#define SUP_VIBRATE_PRESET 0
+#endif
 
 /* Bluetooth adapter state: the stock stack's bt_adapter_get_state on its
  * adapter instance (0 off, 4 on). */
@@ -1953,9 +2120,20 @@ static void *s_service_timer_data;
 
 static void sup_service_timer_tick(void *timer)
 {
+    static uint8_t dispatching;
     (void)timer;
+    /* Some firmware calls pump LVGL recursively. A queued route must never
+     * destroy a context while its outer heartbeat is still committing it. */
+    if (dispatching) return;
+    dispatching = 1u;
+#ifdef CANOPUS_SUP_UI_HOST_POLL
+    canopus_manager_target_module_pages_poll();
+#endif
     s_service_timer_poll(s_service_timer_data);
+#ifdef CANOPUS_SUP_UI_HOST_POLL
     canopus_ui_host_poll(sup_monotonic_ms(0));
+#endif
+    dispatching = 0u;
 }
 
 static int sup_start_timer_pump(void *cookie, void (*poll)(void *), void *data)
@@ -1991,6 +2169,17 @@ static int sup_start_background_pump(void *cookie, void (*poll)(void *), void *d
 #define SUP_BACKGROUND_PUMP 0
 #endif
 
+/* The model comes from the pack's target.toml, the panel from its family. */
+#ifdef CANOPUS_TARGET_DEVICE_MODEL
+#define CANOPUS_SUP_DEVICE_MODEL CANOPUS_TARGET_DEVICE_MODEL
+#else
+#define CANOPUS_SUP_DEVICE_MODEL ""
+#endif
+#ifndef CANOPUS_SUP_DISPLAY_WIDTH
+#define CANOPUS_SUP_DISPLAY_WIDTH 0u
+#define CANOPUS_SUP_DISPLAY_HEIGHT 0u
+#endif
+
 const struct canopus_sup_platform_v1 canopus_sup_platform = {
     CANOPUS_SUP_TARGET_ID,
     sup_register_device,
@@ -2017,7 +2206,6 @@ const struct canopus_sup_platform_v1 canopus_sup_platform = {
     SUP_DIR_OPEN,
     SUP_DIR_READ,
     SUP_DIR_CLOSE,
-    sup_list_packages,
     SUP_MONOTONIC_MS,
     SUP_HEAP_ALLOC,
     sup_heap_realloc,
@@ -2058,5 +2246,13 @@ const struct canopus_sup_platform_v1 canopus_sup_platform = {
     0, /* l2_request_slots */
 #endif
     SUP_DIR_REMOVE,
+    sup_open_manager,
     SUP_NATIVE_APP_ID_IN_USE,
+    sup_publish_launcher,
+    CANOPUS_SUP_DEVICE_MODEL,
+    CANOPUS_SUP_DISPLAY_WIDTH,
+    CANOPUS_SUP_DISPLAY_HEIGHT,
+    SUP_VIBRATE_PRESET,
+    SUP_FINISH_INSTALLER,
+    SUP_QUICKAPP_ROUTE,
 };
