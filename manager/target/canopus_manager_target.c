@@ -588,6 +588,22 @@ static uint32_t target_page_key(uint32_t page_index)
     return ((uint32_t)CANOPUS_MANAGER_TARGET_APP_ID << 16) | page_index;
 }
 
+/* page_finish contract: Band 11 takes the page key, but Band 10 Pro and the
+ * REDMI Watch 6 take the descriptor itself. The p65 finish_page
+ * (0x1c1325b8) compares its argument with the stack-top descriptor and
+ * dereferences +0x14/+0x16, so handing it the Band 11 key (0x00ca0000 |
+ * page) faults on hardware; the p65 build shares the Band 11 backend and
+ * must not inherit its finish argument. */
+static void target_page_finish(struct canopus_target_page *page)
+{
+#if defined(CANOPUS_MGR_BAND11) && !defined(CANOPUS_MGR_REDMI_WATCH)
+    ((void (*)(uint32_t))(uintptr_t)FW_ACTIVITY_FINISH)(
+        ((uint32_t)page->app_id << 16) | page->page_id);
+#else
+    (void)((int32_t (*)(void *))(uintptr_t)FW_ACTIVITY_FINISH)(page);
+#endif
+}
+
 static int target_select_page_view(
     const struct canopus_target_page_context *context)
 {
@@ -643,15 +659,8 @@ static int32_t target_route(void *cookie,
                             uint32_t route)
 {
     typedef int32_t (*page_goto_fn)(uint32_t, uint32_t, uint32_t, uint32_t);
-#ifndef CANOPUS_MGR_BAND11
-    typedef int32_t (*page_finish_fn)(void *);
-#else /* CANOPUS_MGR_BAND11 */
-    typedef void (*page_finish_fn)(uint32_t);
-#endif /* CANOPUS_MGR_BAND11 */
     struct canopus_target_page_context *source;
     page_goto_fn page_goto = (page_goto_fn)(uintptr_t)FW_ACTIVITY_NAVIGATE;
-    page_finish_fn page_finish =
-        (page_finish_fn)(uintptr_t)FW_ACTIVITY_FINISH;
     uint32_t target_page;
     uint32_t source_page;
 
@@ -709,11 +718,7 @@ static int32_t target_route(void *cookie,
     }
     canopus_ui_host_set_interactive(&source->view, 0);
     if (target_page < source_page) {
-#ifndef CANOPUS_MGR_BAND11
-        (void)page_finish(&manager_pages_desc[source_page]);
-#else /* CANOPUS_MGR_BAND11 */
-        (void)page_finish(target_page_key(source_page));
-#endif /* CANOPUS_MGR_BAND11 */
+        target_page_finish(&manager_pages_desc[source_page]);
         return CANOPUS_UI_OK;
     }
     (void)page_goto(target_page_key(target_page),
@@ -729,11 +734,6 @@ static int32_t target_route(void *cookie,
  * below resumes. */
 static void manager_view_back(struct canopus_ui_host_view *view)
 {
-#ifndef CANOPUS_MGR_BAND11
-    typedef int32_t (*page_finish_fn)(void *);
-#else /* CANOPUS_MGR_BAND11 */
-    typedef void (*page_finish_fn)(uint32_t);
-#endif /* CANOPUS_MGR_BAND11 */
     struct canopus_target_page_context *context =
         (struct canopus_target_page_context *)view;
 
@@ -741,13 +741,7 @@ static void manager_view_back(struct canopus_ui_host_view *view)
         return;
     }
     canopus_ui_host_set_interactive(view, 0);
-#ifndef CANOPUS_MGR_BAND11
-    (void)((page_finish_fn)(uintptr_t)FW_ACTIVITY_FINISH)(
-        &manager_pages_desc[context->page_index]);
-#else /* CANOPUS_MGR_BAND11 */
-    ((page_finish_fn)(uintptr_t)FW_ACTIVITY_FINISH)(
-        target_page_key(context->page_index));
-#endif /* CANOPUS_MGR_BAND11 */
+    target_page_finish(&manager_pages_desc[context->page_index]);
 }
 
 static void manager_view_before_event(
@@ -1092,16 +1086,8 @@ static int module_page_bind_ui(struct canopus_target_module_page *page, void *ro
 
 static void module_page_finish(struct canopus_target_module_page *page)
 {
-#ifndef CANOPUS_MGR_BAND11
-    typedef int32_t (*page_finish_fn)(void *);
     canopus_ui_host_set_interactive(&page->view, 0);
-    (void)((page_finish_fn)(uintptr_t)FW_ACTIVITY_FINISH)(page->page);
-#else /* CANOPUS_MGR_BAND11 */
-    typedef void (*page_finish_fn)(uint32_t);
-    canopus_ui_host_set_interactive(&page->view, 0);
-    ((page_finish_fn)(uintptr_t)FW_ACTIVITY_FINISH)(
-        ((uint32_t)page->page->app_id << 16) | page->page->page_id);
-#endif /* CANOPUS_MGR_BAND11 */
+    target_page_finish(page->page);
 }
 
 /* The module's registered entry while `page` is shown; nonzero once the module
@@ -1189,7 +1175,10 @@ static uint16_t module_page_back_completed_phase(void)
 {
     if (strings_differ(CANOPUS_TARGET_ID, "xiaomi-band-11-4.100.155") == 0 ||
         strings_differ(CANOPUS_TARGET_ID, "xiaomi-band-11-4.100.179") == 0 ||
-        strings_differ(CANOPUS_TARGET_ID, "xiaomi-band-11-4.100.188") == 0) {
+        strings_differ(CANOPUS_TARGET_ID, "xiaomi-band-11-4.100.188") == 0 ||
+        /* Exact p65 handler 0x1c133c38: descriptor +0x68, phase 0x48 at
+         * event +0xc (static recovery from the 3.100.043 image). */
+        strings_differ(CANOPUS_TARGET_ID, "redmi-watch-6-3.100.043") == 0) {
         return UINT16_C(0x48);
     }
     if (strings_differ(CANOPUS_TARGET_ID, "xiaomi-band-10-pro-3.101.043") == 0) {
@@ -1220,6 +1209,35 @@ static int module_page_system_back(struct canopus_target_page *descriptor,
      * here. Only an internal route pop is consumed. */
     return module_page_back_handled(&page->view);
 }
+
+#if defined(CANOPUS_MGR_REDMI_WATCH)
+/* Manager system back on p65: finish the page ourselves on the completed
+ * swipe and consume the gesture, instead of leaving it to the firmware
+ * default. The default (handler 0x1c133c38) runs its page-out animation on
+ * the finished page's root and resumes the page below under it; on the
+ * physical device that path crashes for Manager pages while tap navigation
+ * is fine, and the simulator does not reproduce it. A synchronous finish
+ * from the +104 callback followed by consumption is the stock precedent
+ * recorded in docs/investigations/native-system-back.md. */
+static int manager_page_system_back(struct canopus_target_page *descriptor,
+                                    const uint8_t *payload)
+{
+    struct canopus_target_page_context *context = context_for_page(descriptor);
+    uint16_t phase, completed = module_page_back_completed_phase();
+
+    if (context == NULL || !context->view.active ||
+        !context->view.interactive || payload == NULL || completed == 0u) {
+        return 0;
+    }
+    phase = (uint16_t)((uint16_t)payload[8] | ((uint16_t)payload[9] << 8));
+    if (phase != completed) return 0;
+    canopus_ui_host_set_interactive(&context->view, 0);
+    /* finish may destroy the page and detach the context synchronously;
+     * touch nothing of it afterwards. */
+    target_page_finish(descriptor);
+    return 1;
+}
+#endif /* CANOPUS_MGR_REDMI_WATCH */
 
 static struct canopus_target_launcher_entry *launcher_entry_of(
     const struct canopus_target_page *page);
@@ -1407,11 +1425,6 @@ int canopus_manager_target_module_page_close(uint32_t slot)
 static int module_page_route_now(uint32_t slot, uint32_t route)
 {
     typedef int32_t (*page_goto_fn)(uint32_t, uint32_t, uint32_t, uint32_t);
-#ifndef CANOPUS_MGR_BAND11
-    typedef int32_t (*page_finish_fn)(void *);
-#else /* CANOPUS_MGR_BAND11 */
-    typedef void (*page_finish_fn)(uint32_t);
-#endif /* CANOPUS_MGR_BAND11 */
     page_goto_fn page_goto = (page_goto_fn)(uintptr_t)FW_ACTIVITY_NAVIGATE;
     struct canopus_target_launcher_entry *entry = NULL;
     struct canopus_target_module_page *page = module_page;
@@ -1435,13 +1448,7 @@ static int module_page_route_now(uint32_t slot, uint32_t route)
                             entry->pages[route].page_id, 0u, 0u, 0u) < 0
                    ? CANOPUS_SVC_ERR_STATE : CANOPUS_SVC_OK;
     }
-#ifndef CANOPUS_MGR_BAND11
-    (void)((page_finish_fn)(uintptr_t)FW_ACTIVITY_FINISH)(&entry->pages[page->route]);
-#else /* CANOPUS_MGR_BAND11 */
-    ((page_finish_fn)(uintptr_t)FW_ACTIVITY_FINISH)(
-        ((uint32_t)entry->pages[page->route].app_id << 16) |
-            entry->pages[page->route].page_id);
-#endif /* CANOPUS_MGR_BAND11 */
+    target_page_finish(&entry->pages[page->route]);
     return CANOPUS_SVC_OK;
 }
 
@@ -1890,6 +1897,12 @@ static void target_descriptor_init(uint32_t page_index, const char *name,
     manager_pages_desc[page_index].on_create = manager_page_on_create;
     manager_pages_desc[page_index].on_resume = manager_page_on_resume;
     manager_pages_desc[page_index].on_pause = manager_page_on_pause;
+#if defined(CANOPUS_MGR_REDMI_WATCH)
+    if (module_page_back_completed_phase() != 0u) {
+        manager_pages_desc[page_index].extension_callback_104 =
+            manager_page_system_back;
+    }
+#endif
 #if defined(CANOPUS_MGR_V8_RECORDS)
     manager_pages_desc[page_index].on_destroy = manager_page_on_destroy;
 #else
