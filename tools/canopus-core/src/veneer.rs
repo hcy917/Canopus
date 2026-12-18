@@ -679,36 +679,37 @@ impl<'a> VeneerGen<'a> {
     }
 }
 
+/// JSON record paths in a directory, sorted by path so generated output
+/// does not depend on filesystem `read_dir` order.
+fn sorted_json_paths(dir: &std::path::Path) -> crate::error::Result<Vec<std::path::PathBuf>> {
+    let mut paths = Vec::new();
+    if dir.is_dir() {
+        for entry in std::fs::read_dir(dir)? {
+            let p = entry?.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                paths.push(p);
+            }
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
 /// Loads symbols and types from a target pack directory's `symbols/` and
-/// `types/` folders.
+/// `types/` folders, in filename order.
 pub fn load_records(
     root: &std::path::Path,
 ) -> crate::error::Result<(Vec<Symbol>, Vec<TypeRecord>)> {
     let mut syms = Vec::new();
-    let mut types = Vec::new();
-
-    let sym_dir = root.join("symbols");
-    if sym_dir.is_dir() {
-        for entry in std::fs::read_dir(&sym_dir)? {
-            let p = entry?.path();
-            if p.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&p)?;
-            syms.push(serde_json::from_str(&text)?);
-        }
+    for p in sorted_json_paths(&root.join("symbols"))? {
+        let text = std::fs::read_to_string(&p)?;
+        syms.push(serde_json::from_str(&text)?);
     }
 
-    let type_dir = root.join("types");
-    if type_dir.is_dir() {
-        for entry in std::fs::read_dir(&type_dir)? {
-            let p = entry?.path();
-            if p.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&p)?;
-            types.push(serde_json::from_str(&text)?);
-        }
+    let mut types = Vec::new();
+    for p in sorted_json_paths(&root.join("types"))? {
+        let text = std::fs::read_to_string(&p)?;
+        types.push(serde_json::from_str(&text)?);
     }
 
     Ok((syms, types))
