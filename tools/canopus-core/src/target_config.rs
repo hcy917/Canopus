@@ -466,6 +466,12 @@ const FW_9_NOTIFY: &[Mapping] = &[Mapping {
     address: Address::Callable,
 }];
 
+/// FW_9 entries only the LVGL v8 Manager backend calls. Families with a
+/// MIwear native-bindings header (`native_config`, the v9 backend) never
+/// reference them, so they must not gate platform completeness there; the
+/// macro is still emitted whenever the record exists.
+const FW_9_V8_ONLY: &[&str] = &["launcher_order_alloc"];
+
 const FW_9: &[Mapping] = &[
     Mapping {
         macro_name: "FW_VERSION_ADDRESS",
@@ -1063,6 +1069,7 @@ impl<'a> TargetConfigGen<'a> {
 
         let mapped = FW_9
             .iter()
+            .filter(|mapping| !(self.native_config && FW_9_V8_ONLY.contains(&mapping.symbol_name)))
             .chain(SUP_9.iter())
             .all(|mapping| self.mapping_available(*mapping));
         let veneer = [
