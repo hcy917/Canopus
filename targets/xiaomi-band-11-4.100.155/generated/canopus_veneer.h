@@ -14,20 +14,45 @@
 /* ---- recovered type layouts ---- */
 /* Explicit padding reproduces the exact recovered byte layout
  * even when fields are sparse (e.g. launcher_order_record). */
-typedef struct file_operations file_operations;
-typedef struct launcher_order_record launcher_order_record;
-typedef struct stock_timespec_t stock_timespec_t;
-typedef struct canopus_thirdparty_message_content canopus_thirdparty_message_content;
-typedef struct firmware_page_descriptor firmware_page_descriptor;
 typedef struct canopus_interconnect_app_info canopus_interconnect_app_info;
-typedef struct firmware_notification_message firmware_notification_message;
-typedef struct service_object service_object;
 typedef struct canopus_interconnect_message canopus_interconnect_message;
-typedef struct ordered_app_entry ordered_app_entry;
-typedef struct launcher_app_struct launcher_app_struct;
-typedef struct launcher_app_record launcher_app_record;
+typedef struct canopus_thirdparty_message_content canopus_thirdparty_message_content;
+typedef struct file_operations file_operations;
+typedef struct firmware_notification_message firmware_notification_message;
+typedef struct firmware_page_descriptor firmware_page_descriptor;
 typedef struct launcher_app_descriptor launcher_app_descriptor;
+typedef struct launcher_app_record launcher_app_record;
+typedef struct launcher_app_struct launcher_app_struct;
+typedef struct launcher_order_record launcher_order_record;
+typedef struct ordered_app_entry ordered_app_entry;
+typedef struct service_object service_object;
+typedef struct stock_timespec_t stock_timespec_t;
+struct canopus_interconnect_app_info {
+    void * package_name; /* +0x0 */
+    void * display_name; /* +0x4 */
+    void * icon_file; /* +0x8 */
+    void * extra; /* +0xc */
+    uint8_t fingerprint[20]; /* +0x10 */
+};
+struct canopus_interconnect_message {
+    uint8_t type; /* +0x0 */
+    uint8_t _pad_1[3];
+    uint32_t length; /* +0x4 */
+    uint8_t _pad_8[8];
+    void * value; /* +0x10 */
+};
 typedef void (*canopus_interconnect_recv_cb)(void *, int32_t, const canopus_interconnect_message *, const char *);
+typedef void (*canopus_interconnect_send_done)(void *, int32_t, const canopus_interconnect_message *, void *);
+typedef void (*canopus_lvx_event_cb)(void *);
+struct canopus_thirdparty_message_content {
+    uint32_t message_id; /* +0x0 */
+    uint16_t message_kind; /* +0x4 */
+    uint8_t _pad_6[10];
+    void * package_name; /* +0x10 */
+    void * fingerprint_blob; /* +0x14 */
+    void * payload_blob; /* +0x18 */
+    uint8_t _tail[308];
+};
 struct file_operations {
     void * open; /* +0x0 */
     void * close; /* +0x4 */
@@ -37,25 +62,33 @@ struct file_operations {
     void * ioctl; /* +0x14 */
     uint8_t _tail[24];
 };
-struct launcher_order_record {
-    uint8_t app_name[128]; /* +0x0 */
-    uint8_t _pad_80[4];
-    uint32_t flags; /* +0x84 */
-    uint8_t _tail[4];
-};
-typedef void (*canopus_lvx_event_cb)(void *);
-struct stock_timespec_t {
-    int64_t tv_sec; /* +0x0 */
-    int32_t tv_nsec; /* +0x8 */
-};
-struct canopus_thirdparty_message_content {
-    uint32_t message_id; /* +0x0 */
-    uint16_t message_kind; /* +0x4 */
-    uint8_t _pad_6[10];
-    void * package_name; /* +0x10 */
-    void * fingerprint_blob; /* +0x14 */
-    void * payload_blob; /* +0x18 */
-    uint8_t _tail[308];
+struct firmware_notification_message {
+    uint64_t message_id; /* +0x0 */
+    uint32_t repeat_count; /* +0x8 */
+    void * title; /* +0xc */
+    void * source; /* +0x10 */
+    void * body; /* +0x14 */
+    void * auxiliary_text; /* +0x18 */
+    void * small_icon_path; /* +0x1c */
+    void * large_icon_path; /* +0x20 */
+    void * extension_text_36; /* +0x24 */
+    void * extension_text_40; /* +0x28 */
+    uint8_t _pad_2c[4];
+    uint64_t timestamp; /* +0x30 */
+    uint8_t _pad_38[4];
+    uint8_t flags_60[3]; /* +0x3c */
+    uint8_t _pad_3f[1];
+    void * action_callback; /* +0x40 */
+    uint32_t action_context; /* +0x44 */
+    uint32_t extension_72; /* +0x48 */
+    uint32_t extension_76; /* +0x4c */
+    void * open_callback; /* +0x50 */
+    void * destroy_callback; /* +0x54 */
+    uint8_t start_reminder; /* +0x58 */
+    uint8_t flags_89; /* +0x59 */
+    uint8_t flags_90; /* +0x5a */
+    uint8_t _pad_5b[1];
+    void * callback_data; /* +0x5c */
 };
 struct firmware_page_descriptor {
     void * parent_descriptor; /* +0x0 */
@@ -91,85 +124,6 @@ struct firmware_page_descriptor {
     void * extension_callback_108; /* +0x6c */
     uint8_t _tail[8];
 };
-struct canopus_interconnect_app_info {
-    void * package_name; /* +0x0 */
-    void * display_name; /* +0x4 */
-    void * icon_file; /* +0x8 */
-    void * extra; /* +0xc */
-    uint8_t fingerprint[20]; /* +0x10 */
-};
-struct firmware_notification_message {
-    uint64_t message_id; /* +0x0 */
-    uint32_t repeat_count; /* +0x8 */
-    void * title; /* +0xc */
-    void * source; /* +0x10 */
-    void * body; /* +0x14 */
-    void * auxiliary_text; /* +0x18 */
-    void * small_icon_path; /* +0x1c */
-    void * large_icon_path; /* +0x20 */
-    void * extension_text_36; /* +0x24 */
-    void * extension_text_40; /* +0x28 */
-    uint8_t _pad_2c[4];
-    uint64_t timestamp; /* +0x30 */
-    uint8_t _pad_38[4];
-    uint8_t flags_60[3]; /* +0x3c */
-    uint8_t _pad_3f[1];
-    void * action_callback; /* +0x40 */
-    uint32_t action_context; /* +0x44 */
-    uint32_t extension_72; /* +0x48 */
-    uint32_t extension_76; /* +0x4c */
-    void * open_callback; /* +0x50 */
-    void * destroy_callback; /* +0x54 */
-    uint8_t start_reminder; /* +0x58 */
-    uint8_t flags_89; /* +0x59 */
-    uint8_t flags_90; /* +0x5a */
-    uint8_t _pad_5b[1];
-    void * callback_data; /* +0x5c */
-};
-struct service_object {
-    uint8_t enabled_state; /* +0x0 */
-    uint8_t _pad_1[3];
-    void * name; /* +0x4 */
-    uint8_t service_id; /* +0x8 */
-    uint8_t profile_group; /* +0x9 */
-    uint8_t _pad_a[26];
-    void * startup_cb; /* +0x24 */
-    uint8_t _pad_28[8];
-    void * startup_eligibility_cb; /* +0x30 */
-    void * get_profile_cb; /* +0x34 */
-    void * cleanup_cb; /* +0x38 */
-    uint8_t _tail[4];
-};
-typedef void (*canopus_interconnect_send_done)(void *, int32_t, const canopus_interconnect_message *, void *);
-struct canopus_interconnect_message {
-    uint8_t type; /* +0x0 */
-    uint8_t _pad_1[3];
-    uint32_t length; /* +0x4 */
-    uint8_t _pad_8[8];
-    void * value; /* +0x10 */
-};
-struct ordered_app_entry {
-    void * app_name; /* +0x0 */
-    uint8_t _pad_4[4];
-    uint8_t enabled; /* +0x8 */
-    uint8_t hidden; /* +0x9 */
-    uint8_t _tail[6];
-};
-struct launcher_app_struct {
-    uint8_t name[128]; /* +0x0 */
-    uint8_t flags; /* +0x80 */
-    uint8_t _tail[3];
-};
-struct launcher_app_record {
-    uint16_t app_id; /* +0x0 */
-    uint8_t _pad_2[2];
-    void * display_name; /* +0x4 */
-    void * package_name; /* +0x8 */
-    void * icon_name; /* +0xc */
-    uint8_t _pad_10[8];
-    uint8_t flags; /* +0x18 */
-    uint8_t _tail[3];
-};
 struct launcher_app_descriptor {
     uint64_t registry_links; /* +0x0 */
     void * vtable; /* +0x8 */
@@ -186,6 +140,52 @@ struct launcher_app_descriptor {
     uint8_t _pad_3c[12];
     uint8_t hidden_flags; /* +0x48 */
     uint8_t _tail[7];
+};
+struct launcher_app_record {
+    uint16_t app_id; /* +0x0 */
+    uint8_t _pad_2[2];
+    void * display_name; /* +0x4 */
+    void * package_name; /* +0x8 */
+    void * icon_name; /* +0xc */
+    uint8_t _pad_10[8];
+    uint8_t flags; /* +0x18 */
+    uint8_t _tail[3];
+};
+struct launcher_app_struct {
+    uint8_t name[128]; /* +0x0 */
+    uint8_t flags; /* +0x80 */
+    uint8_t _tail[3];
+};
+struct launcher_order_record {
+    uint8_t app_name[128]; /* +0x0 */
+    uint8_t _pad_80[4];
+    uint32_t flags; /* +0x84 */
+    uint8_t _tail[4];
+};
+struct ordered_app_entry {
+    void * app_name; /* +0x0 */
+    uint8_t _pad_4[4];
+    uint8_t enabled; /* +0x8 */
+    uint8_t hidden; /* +0x9 */
+    uint8_t _tail[6];
+};
+struct service_object {
+    uint8_t enabled_state; /* +0x0 */
+    uint8_t _pad_1[3];
+    void * name; /* +0x4 */
+    uint8_t service_id; /* +0x8 */
+    uint8_t profile_group; /* +0x9 */
+    uint8_t _pad_a[26];
+    void * startup_cb; /* +0x24 */
+    uint8_t _pad_28[8];
+    void * startup_eligibility_cb; /* +0x30 */
+    void * get_profile_cb; /* +0x34 */
+    void * cleanup_cb; /* +0x38 */
+    uint8_t _tail[4];
+};
+struct stock_timespec_t {
+    int64_t tv_sec; /* +0x0 */
+    int32_t tv_nsec; /* +0x8 */
 };
 
 /* ---- runtime identity guard ---- */
