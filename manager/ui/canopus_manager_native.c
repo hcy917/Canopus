@@ -204,6 +204,8 @@ static void format_error(int32_t code, char out[48])
     else if (code >= -17 && code <= -12) what = "注册表错误";
     else if (code == -18 || code == -19) what = "描述无效";
     else if (code == -20) what = "激活失败";
+    else if (code == -21) what = "内存不足";
+    else if (code == -28) what = "资源耗尽";
     else if (code == -38) what = "服务不支持";
     out[0] = '\0';
     used = append_string(out, used, 48u, what, 32u);

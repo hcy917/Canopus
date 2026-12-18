@@ -40,7 +40,10 @@ struct canopus_sup_platform_v1 {
     int (*register_device)(void *cookie);
     int (*unregister_device)(void *cookie);
     /* Load a module slot. Returns the module's state on success
-     * (CANOPUS_STATE_ACTIVE / BOOT_RESIDENT) or -1 on failure. */
+     * (CANOPUS_STATE_ACTIVE / BOOT_RESIDENT / READY) or a negative
+     * diagnostic on failure; the core persists that value as the
+     * module's activation_error, so actionable failures should return
+     * their CANOPUS_SUP_ERR_* code instead of a generic -1. */
     int (*load_module)(void *cookie, uint32_t index,
                        const char *module_name, uint32_t lifecycle_class);
     /* Stage a native package when package_path is non-null. A payload-free

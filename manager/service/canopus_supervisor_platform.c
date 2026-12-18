@@ -882,45 +882,36 @@ static int sup_loader_finalize(void *cookie, void *allocation,
     (void)cookie; (void)allocation; (void)size; (void)regions; (void)region_count;
     return code_base == data_base ? 0 : -1;
 #else
-    /* Tasks that run unprivileged reach code only through an MPU region: one
-     * for text + rodata, one for data. Text is writable as well so that inline
-     * hooks can patch the module's own functions (Band 11 reaches the same
-     * bytes through its writable data view). */
+    /* Tasks that run unprivileged reach code only through an MPU region.
+     * The logical regions are contiguous and all leased RW+X (text stays
+     * writable so inline hooks can patch the module's own functions), so a
+     * single MPU region covers the whole image. Spending two regions per
+     * module exhausts the pool: the firmware keeps regions 0-2 and the
+     * Supervisor leases one, leaving five -- the third module then fails to
+     * load with a generic error. One region per module doubles the headroom. */
     struct sup_loaded_module *loaded = cookie;
     uint32_t i;
-    uint32_t physical_count;
     uint32_t region;
-    uint32_t base;
     uint32_t length;
-    uint32_t access;
     (void)allocation;
-    (void)size;
 
     if (code_base != data_base) return -1; /* no second view on this target */
     if (region_count < 2u || region_count > 3u ||
-        regions[0].kind != CANOPUS_ELF_REGION_EXEC) return -1;
-    physical_count = regions[1].kind == CANOPUS_ELF_REGION_RO ?
-                     region_count - 1u : region_count;
-    for (i = 0u; i < physical_count; i++) {
-        region = canopus_fw_mpu_region_allocate();
-        if (region > 7u) goto fail;
-        loaded->mpu_regions[loaded->mpu_region_count++] = (uint8_t)region;
-        if (i == 0u && regions[1].kind == CANOPUS_ELF_REGION_RO) {
-            base = data_base + regions[0].offset;
-            length = regions[0].size + regions[1].size;
-            access = CANOPUS_BAND9_RW_ACCESS_ATTR;
-        } else {
-            uint32_t logical = i +
-                (regions[1].kind == CANOPUS_ELF_REGION_RO ? 1u : 0u);
-            base = data_base + regions[logical].offset;
-            length = regions[logical].size;
-            access = regions[logical].kind == CANOPUS_ELF_REGION_RO ?
-                     CANOPUS_BAND9_RO_ACCESS_ATTR : CANOPUS_BAND9_RW_ACCESS_ATTR;
-        }
-        if (canopus_fw_mpu_region_configure(region, base, length, access,
-                                            CANOPUS_BAND9_EXEC_MEM_ATTR) != 0) {
-            goto fail;
-        }
+        regions[0].kind != CANOPUS_ELF_REGION_EXEC ||
+        regions[0].offset != 0u) return -1;
+    length = 0u;
+    for (i = 0u; i < region_count; i++) {
+        if (regions[i].offset != length ||
+            regions[i].size > size - length) return -1;
+        length += regions[i].size;
+    }
+    region = canopus_fw_mpu_region_allocate();
+    if (region > 7u) return -1;
+    loaded->mpu_regions[loaded->mpu_region_count++] = (uint8_t)region;
+    if (canopus_fw_mpu_region_configure(region, data_base, length,
+                                        CANOPUS_BAND9_RW_ACCESS_ATTR,
+                                        CANOPUS_BAND9_EXEC_MEM_ATTR) != 0) {
+        goto fail;
     }
     return 0;
 
@@ -1057,9 +1048,22 @@ static int sup_load_module(void *cookie, uint32_t index,
             sup->loading_slot = -1;
             /* A heap that cannot hold this image is the one failure the
              * operator can act on (shrink the module, free a slot), so it
-             * gets its own code instead of the generic load error. */
+             * gets its own code instead of the generic load error. Finalize
+             * failure is the other actionable one: on lease targets it
+             * usually means the MPU region pool is exhausted (too many
+             * resident modules), which the generic code hid entirely. */
+            /* Return the diagnostic itself, not just error_code: the
+             * core records the return value as the module's persisted
+             * activation_error, which is what Manager and L2 module
+             * lists show after the transient error_code is cleared.
+             * Returning -1 here hid -21/-28 behind a generic -1. */
             if (load_rc == CANOPUS_ELF_LOAD_NOMEM) {
                 sup->error_code = CANOPUS_SUP_ERR_NOMEM;
+                return CANOPUS_SUP_ERR_NOMEM;
+            }
+            if (load_rc == CANOPUS_ELF_LOAD_FINALIZE) {
+                sup->error_code = CANOPUS_SUP_ERR_LOAD_FINALIZE;
+                return CANOPUS_SUP_ERR_LOAD_FINALIZE;
             }
             return -1;
         }
@@ -1086,7 +1090,7 @@ static int sup_load_module(void *cookie, uint32_t index,
             (void)((rmmod_fn)(uintptr_t)CANOPUS_SUP_RMMOD)(handle);
         }
 #endif
-        return -1;
+        return CANOPUS_SUP_ERR_DESCRIPTOR_MISSING;
     }
     return CANOPUS_STATE_READY;
 }

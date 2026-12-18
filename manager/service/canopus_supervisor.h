@@ -119,6 +119,7 @@ enum canopus_sup_error {
     CANOPUS_SUP_ERR_UNSTABLE = -25,    /* module never stayed up through consecutive boots; disabled */
     CANOPUS_SUP_ERR_LAUNCHER = -26,    /* a launcher entry could not be registered with the firmware */
     CANOPUS_SUP_ERR_NOT_SAFE_MODE = -27, /* EXIT_SAFE_MODE outside safe mode */
+    CANOPUS_SUP_ERR_LOAD_FINALIZE = -28, /* loader finalize failed (e.g. MPU region pool exhausted) */
     /* Exact-target installer diagnostics. These stay in the CPS1 status record
      * so a constrained watchface can surface a deterministic failing stage. */
     CANOPUS_SUP_ERR_STAGE_PATH = -101,
